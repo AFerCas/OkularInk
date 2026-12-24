@@ -8,6 +8,7 @@
 #define _OKULAR_VIEWERINTERFACE_H_
 
 #include "../core/okularcore_export.h"
+#include <QtGlobal> // OkularInk: Q_OS_WIN has to be known here, whatever was included before
 #ifdef Q_OS_WIN
 #define VIEWERINTERFACE_EXPORT __declspec(dllexport)
 #else

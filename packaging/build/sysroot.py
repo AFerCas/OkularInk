@@ -66,7 +66,7 @@ def fetch(folder, fields):
 
 def link_both_spellings(include):
     """Sources write these folders both ways, for example KIO/Job and kio/job.h, which only Windows accepts."""
-    spellings = {name.lower(): (name, name.lower()) for name in ("KIO", "KParts", "ThreadWeaver", "KExiv2")}
+    spellings = {name.lower(): (name, name.lower()) for name in ("KIO", "KParts", "ThreadWeaver", "KExiv2", "Sonnet", "Purpose", "Solid", "Prison")}
     for parent, folders, _ in os.walk(include):
         for folder in folders:
             for name in spellings.get(folder.lower(), ()):
