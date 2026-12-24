@@ -926,9 +926,11 @@ void CanvasView::placeOverlays()
             m_editor->setFont(font);
             m_editor->document()->setDefaultFont(font);
         }
+        // the frame and the cursor take room from the text
+        const int extra = m_editor->width() - m_editor->viewport()->width() + m_editor->cursorWidth();
         const double height = std::max(m_editor->document()->size().height(), QFontMetricsF(font).height());
         const QRectF rect(m_editRect.topLeft() * m_scale + m_pan, QSizeF(m_editRect.width() * m_scale, height));
-        const QRect geometry = rect.toAlignedRect().adjusted(-1, -1, 1, 2);
+        const QRect geometry(qFloor(rect.left()) - 1, qFloor(rect.top()) - 1, qCeil(rect.width()) + extra, qCeil(rect.height()) + 3);
         if (m_editor->geometry() != geometry) {
             m_editor->setGeometry(geometry);
         }

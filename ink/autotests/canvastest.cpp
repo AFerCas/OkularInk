@@ -17,7 +17,9 @@
 #include <QTemporaryDir>
 #include <QStandardPaths>
 #include <QTest>
+#include <QTextBlock>
 #include <QTextEdit>
+#include <QTextLayout>
 #include <QPainter>
 #include <QStyleHints>
 #include <QUndoStack>
@@ -500,7 +502,20 @@ void CanvasTest::viewTyping()
     view.setMode(CanvasView::Mode::Text);
     drag(&view, {{200, 200}});
     QVERIFY(view.isTyping());
-    view.findChild<QTextEdit *>()->setPlainText(QStringLiteral("hello  \n"));
+    // wraps while typing as it will on the paper
+    QTextEdit *editor = view.findChild<QTextEdit *>();
+    const double lineHeight = CanvasDocument::textHeight(QStringLiteral("x"), 14, 240);
+    QString words;
+    for (int i = 0; i < 60; ++i) {
+        words += QString(1 + (i * 7) % 9, QLatin1Char("aeimnrstw"[i % 9])) + QLatin1Char(' ');
+        editor->setPlainText(words.trimmed());
+        int lines = 0;
+        for (QTextBlock block = editor->document()->begin(); block.isValid(); block = block.next()) {
+            lines += block.layout()->lineCount();
+        }
+        QCOMPARE(lines, int(std::lround(CanvasDocument::textHeight(words.trimmed(), 14, 240) / lineHeight)));
+    }
+    editor->setPlainText(QStringLiteral("hello  \n"));
     drag(&view, {{600, 500}}); // ends the text, begins no other
     QVERIFY(!view.isTyping());
     QCOMPARE(document.items().size(), 1);
