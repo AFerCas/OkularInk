@@ -198,9 +198,10 @@ void AnnotationPopup::addActionsToMenu(QMenu *menu)
         }
     } else {
         for (const AnnotPagePair &pair : std::as_const(mAnnotations)) {
-            menu->addAction(new OKMenuTitle(menu, GuiUtils::captionForAnnotation(pair.annotation)));
+            const bool isNoteLink = NoteLink::isLink(pair.annotation->contents()); // OkularInk
+            menu->addAction(new OKMenuTitle(menu, isNoteLink ? i18n("Handwritten Note") : GuiUtils::captionForAnnotation(pair.annotation)));
 
-            action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), i18n("&Open Pop-up Note"));
+            action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), isNoteLink ? i18n("&Open Handwritten Note") : i18n("&Open Pop-up Note"));
             connect(action, &QAction::triggered, menu, [this, pair] { doOpenAnnotationWindow(pair); });
 
             Okular::DocumentViewport vp = calculateAnnotationViewport(pair);
