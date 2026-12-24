@@ -5,7 +5,9 @@
 #include "canvasview.h"
 
 #include "canvasdocument.h"
+#include "shapes.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QClipboard>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -19,21 +21,41 @@
 #include <QPointingDevice>
 #include <QStyleHints>
 #include <QTabletEvent>
+#include <QTextDocument>
+#include <QTextEdit>
 #include <QTouchEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace
 {
-constexpr double EraserPixels = 8.0;
-constexpr double HandlePixels = 14.0;
+constexpr double HandlePixels = 9.0;
+constexpr double HandleReach = 11.0; // a handle is caught this far from its middle
+constexpr double FramePixels = 6.0; // the frame keeps this distance from the selection
+constexpr double TapPixels = 5.0; // a drag shorter than this is a tap
+constexpr double HoldPixels = 3.5; // a resting pen trembles less than this
+constexpr int HoldTime = 500; // milliseconds
+constexpr int LiftAsPicture = 200; // elements
+constexpr double NewTextWidth = 240.0; // points
+const QColor Accent(0x1d, 0x76, 0xd2);
 constexpr double ActualSize = 96.0 / 72.0;
 constexpr double MinScale = 0.1 * ActualSize; // 10 %, further out writing is only dust
 constexpr double MaxScale = 20.0;
 constexpr double WheelZoom = 1.00065; // per 1/8 degree: 8 % for one notch of a mouse wheel
 constexpr double PinchZoom = 0.6; // below 1 the paper zooms less than the fingers spread
+
+QString elementsMimeType()
+{
+    return QStringLiteral("application/x-okularink-elements+json");
+}
+
+bool has(const QList<int> &sorted, int index)
+{
+    return std::binary_search(sorted.begin(), sorted.end(), index);
+}
 }
 
 CanvasView::CanvasView(CanvasDocument *document, QWidget *parent)
@@ -42,12 +64,20 @@ CanvasView::CanvasView(CanvasDocument *document, QWidget *parent)
     , m_brush(Ink::defaultBrush(Ink::Tool::Ballpoint))
 {
     setFocusPolicy(Qt::StrongFocus);
-    setMouseTracking(false);
+    setMouseTracking(true); // for the cursor over handles
     setAcceptDrops(true);
     setAttribute(Qt::WA_AcceptTouchEvents);
     setAttribute(Qt::WA_OpaquePaintEvent);
     connect(m_document, &CanvasDocument::changed, this, &CanvasView::documentChanged);
     connect(m_document, &CanvasDocument::strokeAppended, this, &CanvasView::strokeAppended);
+    m_holdTimer.setSingleShot(true);
+    m_holdTimer.setInterval(HoldTime);
+    connect(&m_holdTimer, &QTimer::timeout, this, &CanvasView::holdStill);
+    m_zoomTimer.setSingleShot(true);
+    m_zoomTimer.setInterval(120);
+    connect(&m_zoomTimer, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    m_glideTimer.setInterval(16);
+    connect(&m_glideTimer, &QTimer::timeout, this, &CanvasView::glide);
     updateCursor();
 }
 
@@ -71,6 +101,43 @@ void CanvasView::setBrush(const Ink::Brush &brush)
     updateCursor();
 }
 
+void CanvasView::setEraser(double radiusPixels, bool wholeStrokes)
+{
+    finishInteraction();
+    m_eraserPixels = radiusPixels;
+    m_wholeStrokes = wholeStrokes;
+    updateCursor();
+}
+
+void CanvasView::setTextStyle(double fontSize, const QColor &color)
+{
+    m_fontSize = fontSize;
+    m_textColor = color;
+    if (m_editor) {
+        m_editSize = fontSize;
+        m_editColor = color;
+        styleEditor();
+        placeOverlays();
+    }
+}
+
+void CanvasView::setSelectionBar(QWidget *bar)
+{
+    m_bar = bar;
+    bar->setParent(this);
+    bar->setCursor(Qt::ArrowCursor);
+    bar->setAttribute(Qt::WA_NoMousePropagation); // otherwise the pen would draw through its buttons
+    bar->hide();
+}
+
+void CanvasView::setNotice(const QString &notice)
+{
+    if (m_notice != notice) {
+        m_notice = notice;
+        update();
+    }
+}
+
 void CanvasView::updateCursor(bool eraserEnd)
 {
     if (m_action == Action::Pan) {
@@ -78,11 +145,15 @@ void CanvasView::updateCursor(bool eraserEnd)
     } else if (m_space) {
         setCursor(Qt::OpenHandCursor);
     } else if (eraserEnd || m_mode == Mode::Eraser) {
-        setCursor(Ink::eraserCursor(EraserPixels, devicePixelRatioF()));
+        setCursor(Ink::eraserCursor(m_eraserPixels, devicePixelRatioF()));
     } else if (m_mode == Mode::Pen) {
         setCursor(Ink::nibCursor(m_document->onPaper(m_brush), m_scale, devicePixelRatioF()));
     } else if (m_mode == Mode::Lasso) {
         setCursor(Qt::CrossCursor);
+    } else if (m_mode == Mode::Text) {
+        setCursor(Qt::IBeamCursor);
+    } else if (m_mode == Mode::Space) {
+        setCursor(Qt::SplitVCursor);
     } else {
         setCursor(Qt::ArrowCursor);
     }
@@ -91,10 +162,78 @@ void CanvasView::updateCursor(bool eraserEnd)
 void CanvasView::zoomAt(QPointF pos, double factor)
 {
     const double scale = std::clamp(m_scale * factor, MinScale, MaxScale);
-    m_pan = pos - (pos - m_pan) * (scale / m_scale);
+    setScale(scale, pos - (pos - m_pan) * (scale / m_scale));
+}
+
+void CanvasView::setScale(double scale, QPointF pan)
+{
+    m_glideTimer.stop();
     m_scale = scale;
+    m_pan = pan;
+    m_panRest = QPointF();
+    if (m_renderTime > 15) {
+        m_zoomTimer.start();
+    }
     updateCursor();
     invalidate();
+    Q_EMIT zoomChanged(int(std::lround(m_scale / ActualSize * 100)));
+}
+
+void CanvasView::setZoom(double zoom)
+{
+    finishInteraction();
+    zoomAt(QPointF(width() / 2.0, height() / 2.0), zoom * ActualSize / m_scale);
+}
+
+void CanvasView::zoomToFit()
+{
+    finishInteraction();
+    const QRectF content = m_document->contentRect();
+    if (content.isEmpty()) {
+        resetView();
+        return;
+    }
+    const double margin = 30;
+    const double scale = std::min({ActualSize, std::max(1.0, width() - 2 * margin) / content.width(), std::max(1.0, height() - 2 * margin) / content.height()});
+    const double fitted = std::max(scale, MinScale);
+    setScale(fitted, QPointF(width(), height()) / 2.0 - content.center() * fitted);
+}
+
+/** Moves what is already painted and only paints what comes into view. */
+void CanvasView::panBy(QPointF delta)
+{
+    const qreal dpr = devicePixelRatioF();
+    const QPointF wanted = (delta + m_panRest) * dpr;
+    const QPoint pixels(int(std::lround(wanted.x())), int(std::lround(wanted.y())));
+    const QPointF moved = QPointF(pixels) / dpr;
+    m_panRest = delta + m_panRest - moved;
+    m_pan += moved;
+    const QSize size = m_cache.size();
+    if (!m_cacheValid || isLifted() || std::abs(pixels.x()) >= size.width() || std::abs(pixels.y()) >= size.height()) {
+        invalidate();
+        return;
+    }
+    m_cache.scroll(pixels.x(), pixels.y(), m_cache.rect());
+    m_cachePan = m_pan;
+    const int stripX = int(std::ceil(std::abs(moved.x()))) + 1;
+    const int stripY = int(std::ceil(std::abs(moved.y()))) + 1;
+    if (pixels.x() != 0) {
+        repairPixels(QRect(moved.x() > 0 ? 0 : width() - stripX, 0, stripX, height()));
+    }
+    if (pixels.y() != 0) {
+        repairPixels(QRect(0, moved.y() > 0 ? 0 : height() - stripY, width(), stripY));
+    }
+    placeOverlays();
+    update();
+}
+
+void CanvasView::glide()
+{
+    panBy(m_speed * m_glideTimer.interval());
+    m_speed *= 0.93;
+    if (std::hypot(m_speed.x(), m_speed.y()) < 0.03) {
+        m_glideTimer.stop();
+    }
 }
 
 void CanvasView::zoomBy(double factor)
@@ -104,24 +243,31 @@ void CanvasView::zoomBy(double factor)
 
 void CanvasView::resetView()
 {
-    m_scale = ActualSize;
     const QRectF content = m_document->contentRect();
-    m_pan = content.isEmpty() ? QPointF(40, 40) : QPointF(40, 40) - content.topLeft() * m_scale;
-    updateCursor();
-    invalidate();
+    setScale(ActualSize, content.isEmpty() ? QPointF(40, 40) : QPointF(40, 40) - content.topLeft() * ActualSize);
 }
 
 void CanvasView::invalidate()
 {
     m_cacheValid = false;
+    placeOverlays();
     update();
 }
 
 void CanvasView::documentChanged()
 {
     // indices may be stale now
+    if (m_editor) {
+        m_editor->deleteLater();
+        m_editor->hide();
+        m_editor = nullptr;
+    }
+    m_holdTimer.stop();
+    m_shape.clear();
     if (m_action != Action::Pan) {
         m_action = Action::None;
+        m_lifted = QPixmap();
+        m_spacing = false;
     }
     m_live.clear();
     m_rubbed.clear();
@@ -145,43 +291,288 @@ void CanvasView::strokeAppended()
 
 void CanvasView::clearSelection()
 {
+    const bool had = hasSelection();
     m_selectedStrokes.clear();
     m_selectedItems.clear();
     m_dragDelta = QPointF();
     invalidate();
+    if (had) {
+        Q_EMIT selectionChanged();
+    }
+}
+
+void CanvasView::select(const QList<int> &strokes, const QList<int> &items)
+{
+    m_selectedStrokes = strokes;
+    m_selectedItems = items;
+    std::sort(m_selectedStrokes.begin(), m_selectedStrokes.end());
+    std::sort(m_selectedItems.begin(), m_selectedItems.end());
+    m_dragDelta = QPointF();
+    if (hasSelection() && m_mode != Mode::Lasso) {
+        m_mode = Mode::Lasso;
+        updateCursor();
+        Q_EMIT modeChanged(m_mode);
+    }
+    placeOverlays();
+    update();
+    Q_EMIT selectionChanged();
+}
+
+void CanvasView::selectOnly(QPointF at)
+{
+    int stroke = -1;
+    int item = -1;
+    if (m_document->elementAt(at, 8.0 / m_scale, &stroke, &item)) {
+        select(stroke >= 0 ? QList<int> {stroke} : QList<int>(), item >= 0 ? QList<int> {item} : QList<int>());
+    } else {
+        clearSelection();
+    }
+}
+
+void CanvasView::selectAll()
+{
+    finishInteraction();
+    QList<int> strokes(m_document->strokes().size());
+    std::iota(strokes.begin(), strokes.end(), 0);
+    QList<int> items(m_document->items().size());
+    std::iota(items.begin(), items.end(), 0);
+    select(strokes, items);
+}
+
+void CanvasView::copySelection()
+{
+    finishInteraction();
+    if (!hasSelection()) {
+        return;
+    }
+    QMimeData *mime = new QMimeData;
+    mime->setData(elementsMimeType(), m_document->copyElements(m_selectedStrokes, m_selectedItems));
+    QStringList texts;
+    for (const int index : std::as_const(m_selectedItems)) {
+        if (m_document->items().at(index).type == CanvasItem::Type::Text) {
+            texts.append(m_document->items().at(index).text);
+        }
+    }
+    if (!texts.isEmpty()) {
+        mime->setText(texts.join(QLatin1Char('\n')));
+    }
+    if (texts.size() < m_selectedStrokes.size() + m_selectedItems.size()) {
+        // a picture for other programs
+        const QRectF rect = selectionRect().adjusted(-4, -4, 4, 4);
+        const double scale = std::min(3.0, 4000.0 / std::max(rect.width(), rect.height()));
+        QImage image((rect.size() * scale).toSize().expandedTo(QSize(1, 1)), QImage::Format_RGB32);
+        image.fill(m_document->paperColor());
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.scale(scale, scale);
+        painter.translate(-rect.topLeft());
+        paintElements(painter, m_selectedStrokes, m_selectedItems, scale);
+        painter.end();
+        mime->setImageData(image);
+    }
+    QGuiApplication::clipboard()->setMimeData(mime);
+}
+
+void CanvasView::cutSelection()
+{
+    copySelection();
+    deleteSelection();
 }
 
 void CanvasView::deleteSelection()
 {
     finishInteraction();
-    if (!m_selectedStrokes.isEmpty() || !m_selectedItems.isEmpty()) {
+    if (hasSelection()) {
         const QList<int> strokes = m_selectedStrokes;
         const QList<int> items = m_selectedItems;
         m_document->removeElements(strokes, items);
     }
 }
 
-QRectF CanvasView::selectionRect() const
+void CanvasView::duplicateSelection()
 {
-    QRectF rect;
-    for (const int index : m_selectedStrokes) {
-        rect = rect.united(m_document->strokes().at(index).bounds);
+    finishInteraction();
+    if (hasSelection()) {
+        const QByteArray data = m_document->copyElements(m_selectedStrokes, m_selectedItems);
+        const QPointF centre = selectionRect().center() + QPointF(18, 18) / std::max(m_scale, 0.5);
+        QList<int> strokes;
+        QList<int> items;
+        if (m_document->pasteElements(data, centre, &strokes, &items)) {
+            select(strokes, items);
+        }
     }
-    for (const int index : m_selectedItems) {
-        rect = rect.united(m_document->items().at(index).rect);
-    }
-    return rect;
 }
 
-QRectF CanvasView::resizeHandle(const QRectF &itemRect) const
+void CanvasView::recolorSelection(const QColor &color)
 {
-    const double side = HandlePixels / m_scale;
-    return QRectF(itemRect.right() - side / 2, itemRect.bottom() - side / 2, side, side);
+    finishInteraction();
+    const QList<int> strokes = m_selectedStrokes;
+    const QList<int> items = m_selectedItems;
+    m_document->recolorElements(strokes, items, color);
+    select(strokes, items); // stays selected
+}
+
+void CanvasView::thickenSelection(double factor)
+{
+    finishInteraction();
+    const QList<int> strokes = m_selectedStrokes;
+    const QList<int> items = m_selectedItems;
+    m_document->thickenElements(strokes, items, factor);
+    select(strokes, items);
+}
+
+bool CanvasView::canPaste()
+{
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    return mime && (mime->hasFormat(elementsMimeType()) || mime->hasImage() || mime->hasText());
+}
+
+void CanvasView::paste(const QPointF *at)
+{
+    finishInteraction();
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    if (!mime) {
+        return;
+    }
+    QPointF centre = toContent(at ? *at : QPointF(width() / 2.0, height() / 2.0));
+    if (mime->hasFormat(elementsMimeType())) {
+        QList<int> strokes;
+        QList<int> items;
+        if (m_document->pasteElements(mime->data(elementsMimeType()), centre, &strokes, &items)) {
+            select(strokes, items);
+        }
+        return;
+    }
+    const QImage image = mime->hasImage() ? QGuiApplication::clipboard()->image() : QImage();
+    if (!image.isNull()) {
+        QRectF rect = insertRect(QSizeF(image.size()) * (72.0 / 96.0));
+        rect.moveCenter(centre);
+        m_document->addImage(image, rect);
+    } else if (mime->hasText() && !mime->text().trimmed().isEmpty()) {
+        const QString text = mime->text().trimmed();
+        const double height = CanvasDocument::textHeight(text, m_fontSize, NewTextWidth);
+        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(NewTextWidth, height) / 2, QSizeF(NewTextWidth, height)));
+    } else {
+        return;
+    }
+    select({}, {int(m_document->items().size()) - 1});
+}
+
+QRectF CanvasView::selectionRect() const
+{
+    return m_document->boundsOf(m_selectedStrokes, m_selectedItems);
+}
+
+/** Around the selection as it is being dragged. */
+QRectF CanvasView::framedSelection() const
+{
+    QRectF rect = selectionRect();
+    if (m_action == Action::Scale) {
+        const QPointF origin = m_dragStart;
+        rect = QRectF(origin + (rect.topLeft() - origin) * m_factor, rect.size() * m_factor);
+    } else if (m_action == Action::Width) {
+        const CanvasItem &item = m_document->items().at(m_selectedItems.constFirst());
+        rect.setSize(QSizeF(m_textWidth, CanvasDocument::textHeight(item.text, item.fontSize, m_textWidth)));
+    }
+    const double gap = FramePixels / m_scale;
+    return rect.translated(m_dragDelta).adjusted(-gap, -gap, gap, gap);
+}
+
+QPointF CanvasView::handlePos(int handle) const
+{
+    const QRectF frame = framedSelection();
+    switch (handle) {
+    case 0:
+        return frame.topLeft();
+    case 1:
+        return frame.topRight();
+    case 2:
+        return frame.bottomRight();
+    case 3:
+        return frame.bottomLeft();
+    default:
+        return QPointF(frame.right(), frame.center().y());
+    }
+}
+
+int CanvasView::handleAt(QPointF at) const
+{
+    if (m_mode != Mode::Lasso || !hasSelection()) {
+        return -1;
+    }
+    const bool text = m_selectedStrokes.isEmpty() && m_selectedItems.size() == 1 && m_document->items().at(m_selectedItems.constFirst()).type == CanvasItem::Type::Text;
+    int nearest = -1;
+    double reach = HandleReach / m_scale;
+    for (int handle = 0; handle < (text ? 5 : 4); ++handle) {
+        const double distance = QLineF(handlePos(handle), at).length();
+        if (distance < reach) {
+            nearest = handle;
+            reach = distance;
+        }
+    }
+    return nearest;
+}
+
+void CanvasView::hover(QPointF pos)
+{
+    if (m_action != Action::None || m_space || m_mode != Mode::Lasso || !hasSelection()) {
+        return;
+    }
+    const QPointF at = toContent(pos);
+    switch (handleAt(at)) {
+    case 0:
+    case 2:
+        setCursor(Qt::SizeFDiagCursor);
+        break;
+    case 1:
+    case 3:
+        setCursor(Qt::SizeBDiagCursor);
+        break;
+    case 4:
+        setCursor(Qt::SizeHorCursor);
+        break;
+    default:
+        setCursor(framedSelection().contains(at) ? Qt::SizeAllCursor : Qt::CrossCursor);
+        break;
+    }
+}
+
+void CanvasView::requestMenu(QPointF pos)
+{
+    finishInteraction();
+    const QPointF at = toContent(pos);
+    if (m_mode == Mode::Lasso && !(hasSelection() && framedSelection().contains(at))) {
+        selectOnly(at);
+    }
+    // not from within the pen's event
+    QTimer::singleShot(0, this, [this, pos]() { Q_EMIT contextMenuRequested(mapToGlobal(pos.toPoint()), pos); });
+}
+
+/** Takes what will be dragged out of the cache. */
+void CanvasView::lift()
+{
+    m_lifted = QPixmap();
+    if (m_selectedStrokes.size() + m_selectedItems.size() > LiftAsPicture) {
+        const qreal dpr = devicePixelRatioF();
+        m_lifted = QPixmap(size() * dpr);
+        m_lifted.setDevicePixelRatio(dpr);
+        m_lifted.fill(Qt::transparent);
+        QPainter painter(&m_lifted);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.translate(m_pan);
+        painter.scale(m_scale, m_scale);
+        paintElements(painter, m_selectedStrokes, m_selectedItems, m_scale * dpr);
+    }
+    invalidate();
 }
 
 void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
 {
+    const bool wasTyping = m_editor;
     finishInteraction();
+    m_glideTimer.stop();
     // the second half of a double click on the note's symbol in a document must not draw
     if (m_shownTime.isValid() && m_shownTime.elapsed() < QGuiApplication::styleHints()->mouseDoubleClickInterval()
         && (mapToGlobal(pos) - m_shownPos).manhattanLength() < 2 * QGuiApplication::styleHints()->startDragDistance()) {
@@ -191,6 +582,7 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
     const QPointF at = toContent(pos);
     m_dragStart = at;
     m_dragDelta = QPointF();
+    m_pressPos = pos;
 
     if (pan || m_space) {
         m_action = Action::Pan;
@@ -204,33 +596,43 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
     } else if (m_mode == Mode::Pen) {
         m_action = Action::Draw;
         m_live = {Ink::Sample {at, pressure}};
+        m_shape.clear();
+        m_holdPos = pos;
+        m_holdCount = 1;
+        // with the highlighter people often rest at the end of a line
+        m_holdTimer.start(m_brush.tool == Ink::Tool::Highlighter ? 2 * HoldTime : HoldTime);
     } else if (m_mode == Mode::Lasso) {
-        if (selectionRect().contains(at)) {
+        m_handle = handleAt(at);
+        if (m_handle >= 0 && m_handle < 4) {
+            const QRectF rect = selectionRect();
+            const QPointF corners[] = {rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()};
+            m_dragStart = corners[(m_handle + 2) % 4]; // the opposite corner stays
+            m_factor = 1;
+            m_action = Action::Scale;
+            lift();
+        } else if (m_handle == 4) {
+            m_textWidth = selectionRect().width();
+            m_action = Action::Width;
+            lift();
+        } else if (hasSelection() && framedSelection().contains(at)) {
             m_action = Action::Move;
-            invalidate(); // take the selection out of the cache
+            lift();
         } else {
             clearSelection();
             m_action = Action::Lasso;
             m_lasso.clear();
             m_lasso.append(at);
         }
-    } else {
-        const QList<CanvasItem> &items = m_document->items();
-        if (m_selectedItems.size() == 1 && resizeHandle(items.at(m_selectedItems.constFirst()).rect).contains(at)) {
-            m_action = Action::Resize;
-            m_resized = items.at(m_selectedItems.constFirst()).rect;
-        } else {
-            clearSelection();
-            for (int i = items.size() - 1; i >= 0; --i) {
-                if (items.at(i).rect.contains(at)) {
-                    m_selectedItems = {i};
-                    m_action = Action::Move;
-                    break;
-                }
-            }
-        }
-        invalidate();
+    } else if (m_mode == Mode::Space) {
+        clearSelection();
+        m_document->elementsBelow(at.y(), &m_selectedStrokes, &m_selectedItems);
+        m_spacing = true;
+        m_action = Action::Move;
+        lift();
+    } else if (!wasTyping) { // a tap beside a text only ends it
+        m_action = Action::Type;
     }
+    placeOverlays();
     update();
 }
 
@@ -239,30 +641,46 @@ void CanvasView::move(QPointF pos, double pressure)
     const QPointF at = toContent(pos);
     switch (m_action) {
     case Action::None:
+    case Action::Type:
         return;
     case Action::Draw:
+        if (!m_shape.isEmpty()) {
+            return; // already a clean shape
+        }
         m_live.append(Ink::Sample {at, pressure});
+        if (QLineF(pos, m_holdPos).length() > HoldPixels) {
+            m_holdPos = pos;
+            m_holdCount = m_live.size();
+            m_holdTimer.start();
+        }
         break;
     case Action::Erase:
         eraseAlong(toContent(m_last), at);
         break;
     case Action::Pan:
-        m_pan += pos - m_last;
-        invalidate();
+        panBy(pos - m_last);
         break;
     case Action::Lasso:
         m_lasso.append(at);
         break;
     case Action::Move:
-        m_dragDelta = at - m_dragStart;
+        m_dragDelta = m_spacing ? QPointF(0, at.y() - m_dragStart.y()) : at - m_dragStart;
         break;
-    case Action::Resize: {
-        const QRectF original = m_document->items().at(m_selectedItems.constFirst()).rect;
-        if (original.width() > 0 && original.height() > 0) {
-            // keeps the aspect ratio
-            const double factor = std::max({(at.x() - original.left()) / original.width(), (at.y() - original.top()) / original.height(), 10.0 / original.width()});
-            m_resized = QRectF(original.topLeft(), original.size() * factor);
-        }
+    case Action::Scale: {
+        const QRectF rect = selectionRect();
+        const QPointF corners[] = {rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()};
+        const QPointF corner = corners[m_handle] - m_dragStart;
+        // from where the handle was caught: its distance to the corner does not count
+        const QPointF reached = corner + at - toContent(m_pressPos);
+        // along the diagonal
+        const double factor = QPointF::dotProduct(reached, corner) / std::max(1e-6, QPointF::dotProduct(corner, corner));
+        const double side = std::max(rect.width(), rect.height());
+        m_factor = std::clamp(factor, std::min(1.0, 4.0 / side), std::max(1.0, 20000.0 / side));
+        break;
+    }
+    case Action::Width: {
+        const CanvasItem &item = m_document->items().at(m_selectedItems.constFirst());
+        m_textWidth = std::max(2 * item.fontSize, item.rect.width() + at.x() - m_dragStart.x());
         break;
     }
     }
@@ -270,84 +688,263 @@ void CanvasView::move(QPointF pos, double pressure)
     update();
 }
 
+/** The pen rests at the end of a stroke: is it a shape? */
+void CanvasView::holdStill()
+{
+    if (m_action == Action::Draw && m_shape.isEmpty() && m_holdCount > 2) {
+        const Ink::ShapeResult result = Ink::recognizeShape(m_live.first(m_holdCount));
+        if (m_brush.tool == Ink::Tool::Highlighter && result.shape != Ink::Shape::Line) {
+            return; // marking around a word is not drawing a shape
+        }
+        m_shape = result.strokes;
+        update();
+    }
+}
+
 void CanvasView::release()
 {
     // reset first: the document signals come back into this view
     const Action action = m_action;
     m_action = Action::None;
+    m_lifted = QPixmap();
+    m_holdTimer.stop();
+    const bool tap = QLineF(m_pressPos, m_last).length() < TapPixels;
+    const QList<int> strokes = m_selectedStrokes;
+    const QList<int> items = m_selectedItems;
     switch (action) {
     case Action::None:
+    case Action::Pan:
         break;
     case Action::Draw: {
         const QList<Ink::Sample> samples = m_live;
+        const QList<QList<Ink::Sample>> shape = m_shape;
         m_live.clear();
+        m_shape.clear();
         m_document->addStroke(m_brush, samples);
+        m_document->shapeLastStroke(shape); // a step of its own: undo gives the hand-drawn stroke
         break;
     }
     case Action::Erase: {
-        const QList<CanvasStroke> strokes = m_rubbed;
+        const QList<CanvasStroke> rubbed = m_rubbed;
         m_rubbed.clear();
         if (m_rubbedAny) {
-            m_document->replaceStrokes(strokes);
+            m_document->replaceStrokes(rubbed);
         }
         break;
     }
-    case Action::Pan:
-        break;
     case Action::Lasso: {
-        const QList<CanvasStroke> &strokes = m_document->strokes();
-        for (int i = 0; i < strokes.size(); ++i) {
-            const QList<Ink::Sample> &samples = strokes.at(i).samples;
-            const auto inside = std::count_if(samples.begin(), samples.end(), [this](const Ink::Sample &sample) { return m_lasso.containsPoint(sample.pos, Qt::OddEvenFill); });
-            if (inside * 2 >= samples.size()) {
-                m_selectedStrokes.append(i);
-            }
-        }
-        const QList<CanvasItem> &items = m_document->items();
-        for (int i = 0; i < items.size(); ++i) {
-            if (m_lasso.containsPoint(items.at(i).rect.center(), Qt::OddEvenFill)) {
-                m_selectedItems.append(i);
-            }
-        }
+        const QPolygonF lasso = m_lasso;
         m_lasso.clear();
+        if (tap) {
+            selectOnly(toContent(m_pressPos));
+            break;
+        }
+        const QRectF box = lasso.boundingRect();
+        QList<int> caughtStrokes;
+        QList<int> caughtItems;
+        for (int i = 0; i < m_document->strokes().size(); ++i) {
+            const CanvasStroke &stroke = m_document->strokes().at(i);
+            if (!stroke.bounds.intersects(box)) {
+                continue;
+            }
+            const auto inside = std::count_if(stroke.samples.begin(), stroke.samples.end(), [&lasso](const Ink::Sample &sample) { return lasso.containsPoint(sample.pos, Qt::OddEvenFill); });
+            if (inside * 2 >= stroke.samples.size()) {
+                caughtStrokes.append(i);
+            }
+        }
+        for (int i = 0; i < m_document->items().size(); ++i) {
+            if (lasso.containsPoint(m_document->items().at(i).rect.center(), Qt::OddEvenFill)) {
+                caughtItems.append(i);
+            }
+        }
+        select(caughtStrokes, caughtItems);
         break;
     }
     case Action::Move: {
-        const QList<int> strokes = m_selectedStrokes;
-        const QList<int> items = m_selectedItems;
         const QPointF delta = m_dragDelta;
+        const bool spacing = m_spacing;
+        m_spacing = false;
         m_dragDelta = QPointF();
-        m_document->moveElements(strokes, items, delta);
-        m_selectedStrokes = strokes; // stays selected
-        m_selectedItems = items;
+        if (spacing) {
+            m_selectedStrokes.clear();
+            m_selectedItems.clear();
+            if (!tap) {
+                m_document->moveElements(strokes, items, delta);
+            }
+        } else if (tap) {
+            selectOnly(toContent(m_pressPos));
+        } else {
+            m_document->moveElements(strokes, items, delta);
+            select(strokes, items); // stays selected
+        }
         break;
     }
-    case Action::Resize: {
-        const QList<int> items = m_selectedItems;
-        m_document->setItemRect(items.constFirst(), m_resized);
-        m_selectedItems = items;
+    case Action::Scale:
+        m_document->scaleElements(strokes, items, m_dragStart, m_factor);
+        select(strokes, items);
         break;
-    }
+    case Action::Width:
+        m_document->setTextWidth(items.constFirst(), m_textWidth);
+        select(strokes, items);
+        break;
+    case Action::Type:
+        openEditor(toContent(m_pressPos));
+        break;
     }
     m_button = Qt::NoButton;
     updateCursor();
-    if (action == Action::Draw) {
-        update(); // strokeAppended() already painted it into the cache
+    if (action == Action::Draw || action == Action::Pan) {
+        update(); // already painted into the cache
+        placeOverlays();
     } else {
         invalidate();
     }
 }
 
+void CanvasView::openEditor(QPointF at)
+{
+    m_edited = -1;
+    m_editSize = m_fontSize;
+    m_editColor = m_textColor;
+    m_editRect = QRectF(at - QPointF(0, m_fontSize * 0.7), QSizeF(NewTextWidth, m_fontSize));
+    QString text;
+    const QList<CanvasItem> &items = m_document->items();
+    for (int i = int(items.size()) - 1; i >= 0; --i) {
+        const CanvasItem &item = items.at(i);
+        if (item.type == CanvasItem::Type::Text && item.rect.adjusted(-3, -3, 3, 3).contains(at)) {
+            m_edited = i;
+            m_editSize = item.fontSize;
+            m_editColor = item.color;
+            m_editRect = item.rect;
+            text = item.text;
+            break;
+        }
+    }
+    m_editor = new QTextEdit(this);
+    m_editor->setAcceptRichText(false);
+    m_editor->setFrameShape(QFrame::NoFrame);
+    m_editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_editor->setAttribute(Qt::WA_NoMousePropagation);
+    m_editor->document()->setDocumentMargin(0);
+    m_editor->setPlainText(text);
+    m_editor->moveCursor(QTextCursor::End);
+    m_editor->installEventFilter(this);
+    connect(m_editor->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, &CanvasView::placeOverlays);
+    styleEditor();
+    m_editor->show();
+    m_editor->setFocus();
+    invalidate(); // the item itself is hidden meanwhile
+}
+
+void CanvasView::styleEditor()
+{
+    m_editor->setStyleSheet(QStringLiteral("QTextEdit { border: 1px dashed %1; background: %2; color: %3; }").arg(Accent.name(), m_document->paperColor().name(), m_document->onPaper(m_editColor).name()));
+}
+
+void CanvasView::commitText()
+{
+    if (!m_editor) {
+        return;
+    }
+    QString text = m_editor->toPlainText();
+    while (!text.isEmpty() && text.back().isSpace()) {
+        text.chop(1);
+    }
+    m_editor->removeEventFilter(this);
+    m_editor->hide();
+    m_editor->deleteLater();
+    m_editor = nullptr;
+    if (m_edited < 0) {
+        if (!text.isEmpty()) {
+            m_document->addText(text, m_editSize, m_editColor, m_editRect);
+        }
+    } else if (text.isEmpty()) {
+        m_document->removeElements({}, {m_edited});
+    } else {
+        m_document->setText(m_edited, text, m_editSize, m_editColor);
+    }
+    m_edited = -1;
+    invalidate();
+}
+
+bool CanvasView::eventFilter(QObject *object, QEvent *event)
+{
+    if (object == m_editor) {
+        if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+            if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+                event->accept();
+                if (event->type() == QEvent::KeyPress) {
+                    commitText();
+                    setFocus();
+                }
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            const Qt::FocusReason reason = static_cast<QFocusEvent *>(event)->reason();
+            // menus and dialogs, such as the one for the colour, come back
+            if (reason != Qt::PopupFocusReason && reason != Qt::ActiveWindowFocusReason && reason != Qt::MenuBarFocusReason) {
+                QTimer::singleShot(0, this, [this, editor = QPointer<QTextEdit>(m_editor)]() {
+                    if (editor && editor == m_editor && !editor->hasFocus()) {
+                        commitText();
+                    }
+                });
+            }
+        }
+    }
+    return QWidget::eventFilter(object, event);
+}
+
+void CanvasView::placeOverlays()
+{
+    if (m_editor) {
+        QFont font;
+        font.setPixelSize(std::max(1, int(std::lround(m_editSize * m_scale))));
+        if (m_editor->font().pixelSize() != font.pixelSize()) {
+            m_editor->setFont(font);
+            m_editor->document()->setDefaultFont(font);
+        }
+        const double height = std::max(m_editor->document()->size().height(), QFontMetricsF(font).height());
+        const QRectF rect(m_editRect.topLeft() * m_scale + m_pan, QSizeF(m_editRect.width() * m_scale, height));
+        const QRect geometry = rect.toAlignedRect().adjusted(-1, -1, 1, 2);
+        if (m_editor->geometry() != geometry) {
+            m_editor->setGeometry(geometry);
+        }
+    }
+    if (m_bar) {
+        const bool show = hasSelection() && m_action == Action::None && !m_spacing;
+        if (show) {
+            const QSize size = m_bar->sizeHint();
+            const QRectF content = framedSelection();
+            const QRectF frame(content.topLeft() * m_scale + m_pan, content.size() * m_scale);
+            double y = frame.top() - size.height() - 10;
+            if (y < 4) {
+                y = frame.bottom() + 10;
+            }
+            if (y + size.height() > height() - 4) {
+                y = std::max(4.0, height() - size.height() - 4.0);
+            }
+            const double x = std::clamp(frame.center().x() - size.width() / 2.0, 4.0, std::max(4.0, width() - size.width() - 4.0));
+            m_bar->setGeometry(QRect(QPoint(int(x), int(y)), size));
+            m_bar->raise();
+        }
+        m_bar->setVisible(show);
+    }
+}
+
 void CanvasView::finishInteraction()
 {
-    if (m_action != Action::None) {
+    if (m_action == Action::Type) {
+        m_action = Action::None; // not yet a text
+    } else if (m_action != Action::None) {
         release();
     }
+    commitText();
 }
 
 void CanvasView::eraseAlong(QPointF a, QPointF b)
 {
-    const QRectF changed = CanvasDocument::erase(&m_rubbed, a, b, EraserPixels / m_scale);
+    const QRectF changed = CanvasDocument::erase(&m_rubbed, a, b, m_eraserPixels / m_scale, m_wholeStrokes);
     if (!changed.isNull()) {
         m_rubbedAny = true;
         repairCache(changed);
@@ -362,6 +959,8 @@ void CanvasView::renderCache()
     if (m_cacheValid && m_cache.size() == pixels && qFuzzyCompare(m_cache.devicePixelRatio(), dpr)) {
         return;
     }
+    QElapsedTimer timer;
+    timer.start();
     m_cache = QPixmap(pixels);
     m_cache.setDevicePixelRatio(dpr);
     m_cache.fill(m_document->paperColor()); // chosen per note, whatever the theme
@@ -374,22 +973,65 @@ void CanvasView::renderCache()
     const QRectF visible(toContent(QPointF(0, 0)), toContent(QPointF(width(), height())));
     paintContent(painter, visible);
     m_cacheValid = true;
+    m_cacheScale = m_scale;
+    m_cachePan = m_pan;
+    m_renderTime = timer.elapsed();
 }
 
 void CanvasView::repairCache(const QRectF &area)
 {
-    if (!m_cacheValid) {
-        return; // will be painted as a whole
+    if (m_cacheValid) { // otherwise it will be painted as a whole
+        repairPixels(QRectF(area.topLeft() * m_scale + m_pan, area.size() * m_scale).toAlignedRect().adjusted(-1, -1, 1, 1));
     }
+}
+
+void CanvasView::repairPixels(const QRect &pixels)
+{
     QPainter painter(&m_cache);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    const QRect pixels = QRectF(area.topLeft() * m_scale + m_pan, area.size() * m_scale).toAlignedRect().adjusted(-1, -1, 1, 1);
     painter.setClipRect(pixels);
     painter.fillRect(pixels, m_document->paperColor());
     painter.translate(m_pan);
     painter.scale(m_scale, m_scale);
     paintContent(painter, QRectF(toContent(pixels.topLeft()), QSizeF(pixels.size()) / m_scale));
+}
+
+/** Given elements, items below ink. */
+void CanvasView::paintElements(QPainter &painter, const QList<int> &strokes, const QList<int> &items, double pixelsPerPoint) const
+{
+    for (const int index : items) {
+        const CanvasItem &item = m_document->items().at(index);
+        m_document->paintItem(painter, item, item.rect, pixelsPerPoint);
+    }
+    for (const int index : strokes) {
+        const CanvasStroke &stroke = m_document->strokes().at(index);
+        Ink::paint(painter, m_document->onPaper(stroke.brush), stroke.lanes);
+    }
+}
+
+void CanvasView::paintLifted(QPainter &painter)
+{
+    painter.save();
+    if (m_action == Action::Width) {
+        const CanvasItem &item = m_document->items().at(m_selectedItems.constFirst());
+        m_document->paintItem(painter, item, QRectF(item.rect.topLeft(), QSizeF(m_textWidth, item.rect.height())), m_scale);
+    } else {
+        if (m_action == Action::Scale) {
+            painter.translate(m_dragStart);
+            painter.scale(m_factor, m_factor);
+            painter.translate(-m_dragStart);
+        } else {
+            painter.translate(m_dragDelta);
+        }
+        if (m_lifted.isNull()) {
+            paintElements(painter, m_selectedStrokes, m_selectedItems, m_scale * devicePixelRatioF());
+        } else {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawPixmap(QRectF(toContent(QPointF(0, 0)), QSizeF(size()) / m_scale), m_lifted, QRectF(m_lifted.rect()));
+        }
+    }
+    painter.restore();
 }
 
 void CanvasView::paintContent(QPainter &painter, const QRectF &area)
@@ -398,17 +1040,17 @@ void CanvasView::paintContent(QPainter &painter, const QRectF &area)
         m_document->paintBackground(painter, area);
     }
 
-    const bool moving = m_action == Action::Move;
+    const bool lifted = isLifted();
     const QList<CanvasItem> &items = m_document->items();
     for (int i = 0; i < items.size(); ++i) {
-        const bool lifted = (moving || m_action == Action::Resize) && m_selectedItems.contains(i);
-        if (!lifted && items.at(i).rect.intersects(area)) {
+        const bool hidden = (lifted && has(m_selectedItems, i)) || (m_editor && i == m_edited);
+        if (!hidden && items.at(i).rect.intersects(area)) {
             m_document->paintItem(painter, items.at(i), items.at(i).rect, m_scale * devicePixelRatioF());
         }
     }
     const QList<CanvasStroke> &strokes = m_action == Action::Erase ? m_rubbed : m_document->strokes();
     for (int i = 0; i < strokes.size(); ++i) {
-        if ((moving && m_selectedStrokes.contains(i)) || !strokes.at(i).bounds.intersects(area)) {
+        if (!strokes.at(i).bounds.intersects(area) || (lifted && has(m_selectedStrokes, i))) {
             continue;
         }
         painter.save();
@@ -422,53 +1064,75 @@ void CanvasView::paintEvent(QPaintEvent *)
     if (size().isEmpty()) {
         return;
     }
-    renderCache();
+    const bool stretched = !m_cacheValid && m_zoomTimer.isActive() && !m_cache.isNull() && m_action == Action::None;
+    if (!stretched) {
+        renderCache();
+    }
 
     QPainter painter(this);
-    painter.drawPixmap(0, 0, m_cache);
+    if (stretched) {
+        painter.fillRect(rect(), m_document->paperColor());
+        const double factor = m_scale / m_cacheScale;
+        painter.drawPixmap(QRectF(m_pan - m_cachePan * factor, m_cache.deviceIndependentSize() * factor), m_cache, QRectF(m_cache.rect()));
+    } else {
+        painter.drawPixmap(0, 0, m_cache);
+    }
     painter.setRenderHint(QPainter::Antialiasing);
     painter.translate(m_pan);
     painter.scale(m_scale, m_scale);
 
     if (m_action == Action::Draw && !m_live.isEmpty()) {
         painter.save();
-        Ink::paint(painter, m_document->onPaper(m_brush), Ink::makeLanes(m_brush, m_live));
-        painter.restore();
-    }
-
-    const double pixels = m_scale * devicePixelRatioF();
-    if (m_action == Action::Resize) {
-        const CanvasItem &item = m_document->items().at(m_selectedItems.constFirst());
-        m_document->paintItem(painter, item, m_resized, pixels);
-    } else if (m_action == Action::Move) {
-        painter.save();
-        painter.translate(m_dragDelta);
-        for (const int index : std::as_const(m_selectedItems)) {
-            const CanvasItem &item = m_document->items().at(index);
-            m_document->paintItem(painter, item, item.rect, pixels);
-        }
-        for (const int index : std::as_const(m_selectedStrokes)) {
-            const CanvasStroke &stroke = m_document->strokes().at(index);
-            painter.save();
-            Ink::paint(painter, m_document->onPaper(stroke.brush), stroke.lanes);
-            painter.restore();
+        if (m_shape.isEmpty()) {
+            Ink::paint(painter, m_document->onPaper(m_brush), Ink::makeLanes(m_brush, m_live));
+        } else {
+            for (const QList<Ink::Sample> &samples : std::as_const(m_shape)) {
+                Ink::paint(painter, m_document->onPaper(m_brush), Ink::makeLanes(m_brush, samples));
+            }
         }
         painter.restore();
     }
+    if (isLifted()) {
+        paintLifted(painter);
+    }
 
-    QPen outline(QColor(0x1d, 0x76, 0xd2), 1.0, Qt::DashLine);
+    QPen outline(Accent, 1.2, Qt::DashLine);
     outline.setCosmetic(true);
     painter.setPen(outline);
     painter.setBrush(Qt::NoBrush);
     if (m_action == Action::Lasso) {
         painter.drawPolyline(m_lasso);
-    }
-    if (!m_selectedStrokes.isEmpty() || !m_selectedItems.isEmpty()) {
-        const QRectF rect = m_action == Action::Resize ? m_resized : selectionRect().translated(m_dragDelta);
-        painter.drawRect(rect);
-        if (m_mode == Mode::Arrange) {
-            painter.fillRect(resizeHandle(rect), outline.color());
+    } else if (m_spacing) {
+        const double left = toContent(QPointF(0, 0)).x();
+        const double right = toContent(QPointF(width(), 0)).x();
+        const double from = m_dragStart.y();
+        const double to = from + m_dragDelta.y();
+        QColor band = Accent;
+        band.setAlpha(28);
+        painter.fillRect(QRectF(QPointF(left, from), QPointF(right, to)).normalized(), band);
+        painter.drawLine(QPointF(left, from), QPointF(right, from));
+        outline.setStyle(Qt::SolidLine);
+        painter.setPen(outline);
+        painter.drawLine(QPointF(left, to), QPointF(right, to));
+    } else if (hasSelection()) {
+        painter.drawRect(framedSelection());
+        const bool text = m_selectedStrokes.isEmpty() && m_selectedItems.size() == 1 && m_document->items().at(m_selectedItems.constFirst()).type == CanvasItem::Type::Text;
+        painter.resetTransform();
+        painter.setPen(QPen(Accent, 1.5));
+        painter.setBrush(Qt::white);
+        for (int handle = 0; handle < (text ? 5 : 4) && m_action != Action::Move; ++handle) {
+            const QPointF middle = handlePos(handle) * m_scale + m_pan;
+            painter.drawEllipse(middle, HandlePixels / 2, HandlePixels / 2);
         }
+    }
+    if (!m_notice.isEmpty()) {
+        painter.resetTransform();
+        const QRectF line = painter.boundingRect(QRectF(16, 0, width() - 32, height() - 16), Qt::AlignHCenter | Qt::AlignBottom | Qt::TextWordWrap, m_notice);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(0xff, 0xe0, 0x82));
+        painter.drawRoundedRect(line.adjusted(-10, -6, 10, 6), 6, 6);
+        painter.setPen(QColor(0x3a, 0x2c, 0x00));
+        painter.drawText(line, Qt::AlignCenter | Qt::TextWordWrap, m_notice);
     }
 }
 
@@ -482,7 +1146,7 @@ void CanvasView::showEvent(QShowEvent *event)
 void CanvasView::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    m_cacheValid = false;
+    invalidate();
 }
 
 void CanvasView::tabletEvent(QTabletEvent *event)
@@ -494,7 +1158,9 @@ void CanvasView::tabletEvent(QTabletEvent *event)
 
     switch (event->type()) {
     case QEvent::TabletPress:
-        if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
+        if (event->button() == Qt::RightButton && m_action == Action::None) {
+            requestMenu(event->position());
+        } else if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
             setFocus(Qt::MouseFocusReason);
             press(event->position(), event->pressure(), eraser, event->button() == Qt::MiddleButton);
             m_fromTablet = true;
@@ -509,6 +1175,7 @@ void CanvasView::tabletEvent(QTabletEvent *event)
             move(event->position(), event->pressure());
         } else if (m_action == Action::None) {
             updateCursor(eraser);
+            hover(event->position());
         }
         break;
     case QEvent::TabletRelease:
@@ -538,6 +1205,10 @@ bool CanvasView::foreignMouse(const QMouseEvent *event) const
 void CanvasView::mousePressEvent(QMouseEvent *event)
 {
     event->accept();
+    if (event->button() == Qt::RightButton && !foreignMouse(event) && m_action == Action::None) {
+        requestMenu(event->position());
+        return;
+    }
     if (foreignMouse(event) || (event->button() != Qt::LeftButton && event->button() != Qt::MiddleButton)) {
         return;
     }
@@ -551,6 +1222,7 @@ void CanvasView::mouseMoveEvent(QMouseEvent *event)
     event->accept();
     if (!foreignMouse(event) && !m_fromTablet) {
         move(event->position(), 0.5);
+        hover(event->position());
     }
 }
 
@@ -564,8 +1236,12 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *event)
 
 void CanvasView::mouseDoubleClickEvent(QMouseEvent *event)
 {
-    // the default would call mousePressEvent() a second time
-    event->accept();
+    // two quick strokes, such as the dots of an umlaut, are not a double click
+    if (m_shownTime.isValid() && m_shownTime.elapsed() < 2 * QGuiApplication::styleHints()->mouseDoubleClickInterval()) {
+        event->accept();
+        return;
+    }
+    mousePressEvent(event);
 }
 
 bool CanvasView::event(QEvent *event)
@@ -603,8 +1279,16 @@ void CanvasView::touch(QTouchEvent *event)
     // a resting palm must not move the paper while the pen is in use
     const bool penBusy = m_action != Action::None || (m_tabletTime.isValid() && m_tabletTime.elapsed() < 500);
     if (fingers.isEmpty() || penBusy) {
+        if (fingers.isEmpty() && !penBusy && m_touchCount > 0 && m_touchTime.isValid() && m_touchTime.elapsed() < 60 && std::hypot(m_speed.x(), m_speed.y()) > 0.15) {
+            m_glideTimer.start(); // runs out gently
+        }
         m_touchCount = 0;
         return;
+    }
+    if (m_touchCount == 0) {
+        m_glideTimer.stop();
+        m_speed = QPointF();
+        m_touchTime.start();
     }
 
     QPointF centre;
@@ -619,21 +1303,28 @@ void CanvasView::touch(QTouchEvent *event)
     spread /= fingers.size();
 
     if (fingers.size() == m_touchCount) {
-        m_pan += centre - m_touchCentre;
-        if (fingers.size() > 1 && spread > 0 && m_touchSpread > 0) {
-            zoomAt(centre, std::pow(spread / m_touchSpread, PinchZoom));
+        const QPointF delta = centre - m_touchCentre;
+        const double factor = fingers.size() > 1 && spread > 0 && m_touchSpread > 0 ? std::pow(spread / m_touchSpread, PinchZoom) : 1.0;
+        if (std::abs(factor - 1.0) > 0.002) {
+            m_pan += delta;
+            zoomAt(centre, factor);
+            m_touchSpread = spread;
         } else {
-            invalidate();
+            panBy(delta); // much cheaper; the rest of the spread counts later
         }
+        const qint64 elapsed = std::max<qint64>(1, m_touchTime.restart());
+        m_speed = m_speed * 0.6 + delta / double(elapsed) * 0.4;
+    } else {
+        m_touchSpread = spread;
     }
     m_touchCount = fingers.size();
     m_touchCentre = centre;
-    m_touchSpread = spread;
 }
 
 void CanvasView::wheelEvent(QWheelEvent *event)
 {
     event->accept();
+    m_glideTimer.stop();
     if (event->modifiers() & Qt::ControlModifier) {
         zoomAt(event->position(), std::pow(WheelZoom, std::clamp(event->angleDelta().y(), -240, 240)));
         return;
@@ -642,8 +1333,7 @@ void CanvasView::wheelEvent(QWheelEvent *event)
     if ((event->modifiers() & Qt::ShiftModifier) && delta.x() == 0) {
         delta = QPointF(delta.y(), 0);
     }
-    m_pan += delta;
-    invalidate();
+    panBy(delta);
 }
 
 void CanvasView::keyPressEvent(QKeyEvent *event)
@@ -653,9 +1343,9 @@ void CanvasView::keyPressEvent(QKeyEvent *event)
             m_space = true;
             updateCursor();
         }
-    } else if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && (!m_selectedStrokes.isEmpty() || !m_selectedItems.isEmpty())) {
+    } else if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && hasSelection()) {
         deleteSelection();
-    } else if (event->key() == Qt::Key_Escape && (!m_selectedStrokes.isEmpty() || !m_selectedItems.isEmpty())) {
+    } else if (event->key() == Qt::Key_Escape && hasSelection()) {
         finishInteraction();
         clearSelection();
     } else {
@@ -705,15 +1395,6 @@ QRectF CanvasView::insertRect(const QSizeF &size) const
     }
     const QPointF centre = toContent(QPointF(width() / 2.0, height() / 2.0));
     return QRectF(centre - QPointF(fitted.width(), fitted.height()) / 2.0, fitted);
-}
-
-void CanvasView::pasteImage()
-{
-    finishInteraction();
-    const QImage image = QGuiApplication::clipboard()->image();
-    if (!image.isNull()) {
-        m_document->addImage(image, insertRect(QSizeF(image.size()) * (72.0 / 96.0)));
-    }
 }
 
 #include "moc_canvasview.cpp"
