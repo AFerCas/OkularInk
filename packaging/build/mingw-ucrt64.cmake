@@ -11,8 +11,9 @@ set(CMAKE_FIND_ROOT_PATH /ucrt64)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-# ECM has no compiled code and is taken from the image, hence BOTH
-set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+# ECM has no compiled code and is taken from the image
+set(ECM_DIR /usr/share/ECM/cmake)
 set(CMAKE_PREFIX_PATH /ucrt64)
 
 set(QT_HOST_PATH /usr)

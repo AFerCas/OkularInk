@@ -93,6 +93,10 @@ def main():
     # .PKGINFO and the like and pacman's hooks in usr stay out; some packages only have dependencies and hold no ucrt64 folder
     for path in paths:
         subprocess.run(["tar", "--zstd", "--no-same-owner", "--no-overwrite-dir", "--anchored", "--exclude=.[A-Z]*", "--exclude=usr", "-xf", path, "-C", "/"], check=True)
+    # its CMake files and our sources write it in lower case, which only Windows accepts
+    link = pathlib.Path("/ucrt64/include/KExiv2Qt6/kexiv2")
+    if not link.exists():
+        link.symlink_to("KExiv2")
     print("unpacked to /ucrt64")
 
 

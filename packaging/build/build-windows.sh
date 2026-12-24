@@ -15,6 +15,7 @@ if ! echo '#include <stdio.h>' | x86_64-w64-mingw32-gcc -dM -E - | grep 'define 
     exit 1
 fi
 
+export PKG_CONFIG_LIBDIR=/ucrt64/lib/pkgconfig
 cmake -S "$SRC" -B "$BUILD" -GNinja -DCMAKE_TOOLCHAIN_FILE="$HERE/mingw-ucrt64.cmake" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DOKULAR_UI=desktop \
     -DCMAKE_INSTALL_PREFIX="$BUILD/install" -DCMAKE_DISABLE_FIND_PACKAGE_KF6DocTools=ON \
