@@ -9,4 +9,5 @@ install(FILES
     okularink-highlighter.svg
     okularink-eraser.svg
     okularink-lasso.svg
+    okularink-note.svg
     DESTINATION ${KDE_INSTALL_ICONDIR}/hicolor/scalable/actions)

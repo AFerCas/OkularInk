@@ -18,6 +18,7 @@
 */
 
 #include "pageviewmouseannotation.h"
+#include "notesymbol.h" // OkularInk
 
 #include <qevent.h>
 #include <qpainter.h>
@@ -31,6 +32,16 @@
 
 static const int handleSize = 10;
 static const int handleSizeHalf = handleSize / 2;
+
+// OkularInk: on the small symbol of a note the handles would leave no place to grab it
+static bool hasResizeHandles(const AnnotationDescription &ad)
+{
+    if (!ad.annotation->canBeResized()) {
+        return false;
+    }
+    const QRect rect = Okular::AnnotationUtils::annotationGeometry(ad.annotation, ad.pageViewItem->uncroppedWidth(), ad.pageViewItem->uncroppedHeight());
+    return !NoteSymbol::isSymbol(ad.annotation) || std::min(rect.width(), rect.height()) >= 3 * handleSize;
+}
 
 bool AnnotationDescription::isValid() const
 {
@@ -254,7 +265,7 @@ void MouseAnnotation::routePaint(QPainter *painter, const QRect paintRect)
     painter->translate(m_focusedAnnotation.pageViewItem->uncroppedGeometry().topLeft());
     painter->setPen(QPen(fillColor, 2, Qt::SolidLine, Qt::SquareCap, Qt::BevelJoin));
     painter->drawRect(boundingRect);
-    if (m_focusedAnnotation.annotation->canBeResized()) {
+    if (hasResizeHandles(m_focusedAnnotation)) { // OkularInk
         painter->setPen(borderColor);
         painter->setBrush(fillColor);
         for (const ResizeHandle &handle : std::as_const(m_resizeHandleList)) {
@@ -527,7 +538,7 @@ MouseAnnotation::ResizeHandle MouseAnnotation::getHandleAt(const QPoint eventPos
 {
     ResizeHandle selected = RH_None;
 
-    if (ad.annotation->canBeResized()) {
+    if (hasResizeHandles(ad)) { // OkularInk
         for (const ResizeHandle &handle : m_resizeHandleList) {
             const QRect rect = getHandleRect(handle, ad);
             if (rect.contains(eventPos)) {

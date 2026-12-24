@@ -55,7 +55,6 @@
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QTimer>
-#include <QUuid> // OkularInk
 #include <QWidgetAction>
 
 #include <KAboutPluginDialog>
@@ -116,6 +115,7 @@
 #include "layers.h"
 #include "minibar.h"
 #include "notelink.h" // OkularInk
+#include "notesymbol.h" // OkularInk
 #include "okmenutitle.h"
 #include "pagesizelabel.h"
 #include "pageview.h"
@@ -3207,39 +3207,8 @@ void Part::addHandwrittenNote(int pageNumber, const Okular::NormalizedPoint &poi
         return;
     }
 
-    // as large as a pop-up note, and completely on the page
-    const double width = 0.03;
-    const double height = width * page->width() / page->height();
-    const double left = qBound(0.0, point.x, 1.0 - width);
-    const double top = qBound(0.0, point.y, 1.0 - height);
-    // annotations are stored for the page as it is without rotation
-    const auto stored = [page](double x, double y) {
-        switch (page->rotation()) {
-        case Okular::Rotation90:
-            return QPointF(y, 1 - x);
-        case Okular::Rotation180:
-            return QPointF(1 - x, 1 - y);
-        case Okular::Rotation270:
-            return QPointF(1 - y, x);
-        default:
-            return QPointF(x, y);
-        }
-    };
-    const QRectF rect = QRectF(stored(left, top), stored(left + width, top + height)).normalized();
-
-    Okular::TextAnnotation *annotation = new Okular::TextAnnotation();
-    annotation->setUniqueName(QStringLiteral("okularink-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
-    annotation->setTextType(Okular::TextAnnotation::Linked);
-    annotation->setTextIcon(QStringLiteral("Note"));
-    annotation->setBoundingRectangle(Okular::NormalizedRect(rect.left(), rect.top(), rect.right(), rect.bottom()));
-    annotation->setContents(NoteLink::contents(i18n("Handwritten note"), relativePath));
-    annotation->window().setSummary(i18n("Handwritten note"));
-    annotation->style().setColor(QColor(0xff, 0xd5, 0x4f));
-    annotation->setAuthor(Okular::Settings::identityAuthor());
-    annotation->setCreationDate(QDateTime::currentDateTime());
-    annotation->setModificationDate(QDateTime::currentDateTime());
-    const QString contents = annotation->contents();
-    m_document->addPageAnnotation(pageNumber, annotation);
+    const QString contents = NoteLink::contents(i18n("Handwritten note"), relativePath);
+    m_document->addPageAnnotation(pageNumber, NoteSymbol::create(page, point, contents));
 
     openHandwrittenNote(contents);
 }

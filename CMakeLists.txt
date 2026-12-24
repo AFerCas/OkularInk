@@ -524,6 +524,7 @@ if(BUILD_DESKTOP)
     part/exportimagedialog.cpp
     part/fileprinterpreview.cpp
     part/inkengine.cpp # OkularInk
+    part/notesymbol.cpp # OkularInk
     part/findbar.cpp
     part/formwidgets.cpp
     part/kleopatraintegration.h

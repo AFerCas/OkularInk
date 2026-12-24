@@ -22,7 +22,7 @@
 #include "core/document.h"
 #include "core/page.h"
 #include "gui/guiutils.h"
-#include "notelink.h" // OkularInk
+#include "notesymbol.h" // OkularInk
 #include "okmenutitle.h"
 
 #include <KIO/JobUiDelegateFactory>
@@ -129,10 +129,22 @@ void AnnotationPopup::addActionsToMenu(QMenu *menu)
         menu->addAction(new OKMenuTitle(menu, i18ncp("Menu title", "Annotation", "%1 Annotations", mAnnotations.count())));
 
         // OkularInk
-        const bool isNoteLink = NoteLink::isLink(pair.annotation->contents());
+        const bool isNoteLink = NoteSymbol::isSymbol(pair.annotation);
         action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), isNoteLink ? i18n("&Open Handwritten Note") : i18n("&Open Pop-up Note"));
         action->setEnabled(onlyOne);
         connect(action, &QAction::triggered, menu, [this, pair] { doOpenAnnotationWindow(pair); });
+        if (NoteSymbol::isLarge(pair.annotation)) {
+            action = menu->addAction(QIcon::fromTheme(QStringLiteral("zoom-out")), i18n("Make Symbol Smaller"));
+            action->setEnabled(onlyOne && mDocument->isAllowed(Okular::AllowNotes) && mDocument->canRemovePageAnnotation(pair.annotation));
+            connect(action, &QAction::triggered, menu, [this, pair] {
+                const Okular::NormalizedRect rect = pair.annotation->transformedBoundingRectangle();
+                Okular::Annotation *symbol = NoteSymbol::create(mDocument->page(pair.pageNumber), Okular::NormalizedPoint(rect.left, rect.top), pair.annotation->contents());
+                mDocument->beginUndoMacro(i18n("Make Symbol Smaller"));
+                mDocument->removePageAnnotation(pair.pageNumber, pair.annotation);
+                mDocument->addPageAnnotation(pair.pageNumber, symbol);
+                mDocument->endUndoMacro();
+            });
+        }
 
         Okular::DocumentViewport vp = calculateAnnotationViewport(pair);
         bool isBookmarked = mDocument->bookmarkManager()->isBookmarked(vp);
@@ -198,7 +210,7 @@ void AnnotationPopup::addActionsToMenu(QMenu *menu)
         }
     } else {
         for (const AnnotPagePair &pair : std::as_const(mAnnotations)) {
-            const bool isNoteLink = NoteLink::isLink(pair.annotation->contents()); // OkularInk
+            const bool isNoteLink = NoteSymbol::isSymbol(pair.annotation); // OkularInk
             menu->addAction(new OKMenuTitle(menu, isNoteLink ? i18n("Handwritten Note") : GuiUtils::captionForAnnotation(pair.annotation)));
 
             action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), isNoteLink ? i18n("&Open Handwritten Note") : i18n("&Open Pop-up Note"));

@@ -80,7 +80,7 @@
 #include "gui/pagepainter.h"
 #include "gui/priorities.h"
 #include "okmenutitle.h"
-#include "notelink.h" // OkularInk
+#include "notesymbol.h" // OkularInk
 #include "pageviewannotator.h"
 #include "pageviewmouseannotation.h"
 #include "pageviewutils.h"
@@ -1084,7 +1084,7 @@ bool PageView::openHandwrittenNoteAt(const PageViewItem *item, const QPoint pos)
     const QRect &rect = item->uncroppedGeometry();
     const Okular::ObjectRect *object = item->page()->objectRect(Okular::ObjectRect::OAnnotation, item->absToPageX(pos.x()), item->absToPageY(pos.y()), rect.width(), rect.height());
     const Okular::Annotation *annotation = object ? static_cast<const Okular::AnnotationObjectRect *>(object)->annotation() : nullptr;
-    if (!annotation || annotation->subType() != Okular::Annotation::AText || !NoteLink::isLink(annotation->contents())) {
+    if (!NoteSymbol::isSymbol(annotation)) {
         return false;
     }
     // not from within the mouse event: this shows another tab
@@ -1121,7 +1121,7 @@ void PageView::openAnnotationWindow(Okular::Annotation *annotation, int pageNumb
     }
 
     // OkularInk
-    if (annotation->subType() == Okular::Annotation::AText && NoteLink::isLink(annotation->contents())) {
+    if (NoteSymbol::isSymbol(annotation)) {
         Q_EMIT handwrittenNoteActivated(annotation->contents());
         return;
     }

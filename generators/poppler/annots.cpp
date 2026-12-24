@@ -332,7 +332,7 @@ static void setPopplerStampAnnotationCustomImage(const Poppler::Page *page, Popp
 
         // Map from PDF points (72 per inch) to a target high DPI (e.g., 288 = 4x).
         constexpr double kPdfDpi = 72.0;
-        constexpr double kStampDpi = 288.0;
+        const double kStampDpi = iconName == QLatin1String("okularink-note") ? 1152.0 : 288.0; // OkularInk: small, but sharp when zoomed in
         const double scale = kStampDpi / kPdfDpi;
 
         int pixelWidth = std::max(1, qRound(widthPoints * scale));
@@ -1287,7 +1287,12 @@ Okular::Annotation *createAnnotationFromPopplerAnnotation(Poppler::Annotation *p
                 setPopplerStampAnnotationCustomImage(&popplerPage, pStampAnn, oStampAnn);
             }
 
-            oStampAnn->setFlags(okularAnnotation->flags() | Okular::Annotation::Flag::DenyWrite);
+            // OkularInk: the symbol of a handwritten note can be drawn again, so it may be moved and resized
+            if (contents.endsWith(QLatin1String(".okink.json"))) {
+                oStampAnn->setStampIconName(QStringLiteral("okularink-note"));
+            } else {
+                oStampAnn->setFlags(okularAnnotation->flags() | Okular::Annotation::Flag::DenyWrite);
+            }
         }
 
         // Convert the poppler annotation style to Okular annotation style

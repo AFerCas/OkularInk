@@ -9,6 +9,7 @@
         <file>okularink-highlighter.svg</file>
         <file>okularink-eraser.svg</file>
         <file>okularink-lasso.svg</file>
+        <file>okularink-note.svg</file>
     </qresource>
     <qresource prefix="/okularink">
         <file>16-apps-okularink.png</file>
