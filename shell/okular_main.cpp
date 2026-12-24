@@ -49,6 +49,38 @@ static QString startupId()
 }
 #endif
 
+#if HAVE_DBUS
+// OkularInk: own D-Bus names, so that we never attach to a running Okular and it never attaches to us
+static QString okularInkService()
+{
+    return QStringLiteral("org.okularink.OkularInk");
+}
+
+static QString okularInkInstancePrefix()
+{
+    return QStringLiteral("org.okularink.OkularInk.Instance_");
+}
+
+static QString okularInkInstanceName()
+{
+    return okularInkInstancePrefix() + ShellUtils::currentProcessDbusName().mid(ShellUtils::kPerProcessDbusPrefix.size());
+}
+#endif // HAVE_DBUS
+
+// OkularInk: replace the names the Shell constructor has registered
+static void claimOkularInkDbusNames(const QString &serializedOptions)
+{
+#if HAVE_DBUS
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    bus.unregisterService(QStringLiteral("org.kde.okular"));
+    bus.unregisterService(QStringLiteral("org.kde.okular-") + QString::number(QCoreApplication::applicationPid()));
+    bus.unregisterService(ShellUtils::currentProcessDbusName());
+    bus.registerService(ShellUtils::unique(serializedOptions) ? okularInkService() : okularInkInstanceName());
+#else
+    Q_UNUSED(serializedOptions);
+#endif // HAVE_DBUS
+}
+
 static bool attachUniqueInstance(const QStringList &paths, const QString &serializedOptions)
 {
 #if HAVE_DBUS
@@ -56,7 +88,7 @@ static bool attachUniqueInstance(const QStringList &paths, const QString &serial
         return false;
     }
 
-    QDBusInterface iface(QStringLiteral("org.kde.okular"), QStringLiteral("/okularshell"), QStringLiteral("org.kde.okular"));
+    QDBusInterface iface(okularInkService() /* OkularInk */, QStringLiteral("/okularshell"), QStringLiteral("org.kde.okular"));
     if (!iface.isValid()) {
         return false;
     }
@@ -112,9 +144,9 @@ static bool attachExistingInstance(const QStringList &paths, const QString &seri
 #endif
 
     // Select the first instance that isn't us (metric may change in future)
-    const QString ownDbus = ShellUtils::currentProcessDbusName();
+    const QString ownDbus = okularInkInstanceName(); // OkularInk
     for (const QString &service : services) {
-        if (service.startsWith(ShellUtils::kPerProcessDbusPrefix) && service != ownDbus) {
+        if (service.startsWith(okularInkInstancePrefix()) /* OkularInk */ && service != ownDbus) {
             bestService.reset(new QDBusInterface(service, QStringLiteral("/okularshell"), QStringLiteral("org.kde.okular")));
 
             // Find a window that can handle our documents
@@ -226,6 +258,7 @@ Status main(const QStringList &paths, const QString &serializedOptions)
     if (!shell->isValid()) {
         return Error;
     }
+    claimOkularInkDbusNames(serializedOptions); // OkularInk
 
     shell->show();
     for (int i = 0; i < paths.count();) {
@@ -239,6 +272,7 @@ Status main(const QStringList &paths, const QString &serializedOptions)
             if (!shell->isValid()) {
                 return Error;
             }
+            claimOkularInkDbusNames(serializedOptions); // OkularInk
             shell->show();
         }
     }

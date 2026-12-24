@@ -15,18 +15,24 @@
 
 inline KAboutData okularAboutData()
 {
+    // OkularInk: own visible name and no bug address. The component name stays "okular",
+    // XMLGUI files, data folders, settings and translations are looked up with it.
     KAboutData about(QStringLiteral("okular"),
-                     i18n("Okular"),
+                     QStringLiteral("OkularInk"),
                      QStringLiteral(OKULAR_VERSION_STRING),
-                     i18n("Okular, a universal document viewer"),
+                     i18n("OkularInk, a document viewer for handwriting"),
                      KAboutLicense::GPL,
                      i18n("(C) 2002 Wilco Greven, Christophe Devriese\n"
                           "(C) 2004-2005 Enrico Ros\n"
                           "(C) 2005 Piotr Szymanski\n"
                           "(C) 2004-2017 Albert Astals Cid\n"
                           "(C) 2006-2009 Pino Toscano"),
-                     QString(),
-                     QStringLiteral("https://okular.kde.org"));
+                     i18n("OkularInk is an unofficial fork based on Okular 26.12.0. It is not made or supported by KDE, "
+                          "please do not report its bugs to KDE. The original Okular: https://okular.kde.org"),
+                     QStringLiteral("https://okular.kde.org"),
+                     QString());
+    about.setOrganizationDomain(QByteArray("okularink.invalid"));
+    about.setDesktopFileName(QStringLiteral("okularink"));
 
     about.addAuthor(i18n("Pino Toscano"), i18n("Former maintainer"), QStringLiteral("pino@kde.org"));
     about.addAuthor(i18n("Tobias Koenig"), i18n("Lots of framework work, FictionBook backend and former ODT backend"), QStringLiteral("tokoe@kde.org"));

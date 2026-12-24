@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 OkularInk
+     SPDX-License-Identifier: GPL-2.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">
+  <defs>
+    <style type="text/css" id="current-color-scheme">.ColorScheme-Text { color:#232629; }</style>
+  </defs>
+  <path class="ColorScheme-Text" style="fill:currentColor;fill-rule:evenodd" d="M8 1h6v3H8z M8 5h6v10H8z M9 6v8h1.5V6z M11.500 6v8H13V6z"/>
+  <path class="ColorScheme-Text" style="fill:currentColor;fill-rule:evenodd" d="M8 15h6l-3 6.500z M9.300 16l1 2.200h1.400l1-2.200z"/>
+</svg>

@@ -1,0 +1,22 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <!-- OkularInk: built into the executable, found even without installed icon files -->
+    <qresource prefix="/icons/hicolor/scalable/actions">
+        <file>okularink-ballpoint.svg</file>
+        <file>okularink-fountain.svg</file>
+        <file>okularink-pencil.svg</file>
+        <file>okularink-marker.svg</file>
+        <file>okularink-highlighter.svg</file>
+        <file>okularink-eraser.svg</file>
+        <file>okularink-lasso.svg</file>
+    </qresource>
+    <qresource prefix="/okularink">
+        <file>16-apps-okularink.png</file>
+        <file>22-apps-okularink.png</file>
+        <file>32-apps-okularink.png</file>
+        <file>48-apps-okularink.png</file>
+        <file>64-apps-okularink.png</file>
+        <file>128-apps-okularink.png</file>
+        <file>256-apps-okularink.png</file>
+    </qresource>
+</RCC>

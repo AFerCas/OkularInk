@@ -14,7 +14,6 @@
 #include "okular_main.h"
 #include "shellutils.h"
 #include <KAboutData>
-#include <KCrash>
 #include <KIconTheme>
 #include <KLocalizedString>
 #include <KMessageBox>
@@ -23,6 +22,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QFileOpenEvent>
+#include <QIcon> // OkularInk
 #include <QObject>
 #include <QStringList>
 #include <QTextStream>
@@ -31,6 +31,13 @@
 #define HAVE_STYLE_MANAGER __has_include(<KStyleManager>)
 #if HAVE_STYLE_MANAGER
 #include <KStyleManager>
+#endif
+
+// OkularInk
+#ifdef Q_OS_WIN
+#include <windows.h>
+
+#include <shobjidl.h>
 #endif
 
 /**
@@ -72,9 +79,20 @@ int main(int argc, char **argv)
     KIconTheme::initTheme();
 #endif
 
-    QCoreApplication::setAttribute(Qt::AA_CompressTabletEvents);
+    // OkularInk: AA_CompressTabletEvents is not set, fast handwriting needs every pen point
+
+#ifdef Q_OS_WIN
+    // OkularInk: own taskbar group and icon, separate from an installed Okular
+    SetCurrentProcessExplicitAppUserModelID(L"OkularInk.OkularInk");
+#endif
 
     QApplication app(argc, argv);
+
+    // OkularInk: the pen icons are built in (see icons/okularink.qrc)
+    QIcon::setFallbackSearchPaths(QIcon::fallbackSearchPaths() << QStringLiteral(":/icons/hicolor/scalable/actions"));
+#ifdef Q_OS_WIN
+    QIcon::setThemeSearchPaths(QIcon::themeSearchPaths() << QCoreApplication::applicationDirPath() + QStringLiteral("/data/icons"));
+#endif
 
     /**
      * Install event filter to handle macOS file opening.
@@ -102,9 +120,14 @@ int main(int argc, char **argv)
     KAboutData aboutData = okularAboutData();
     KAboutData::setApplicationData(aboutData);
     // set icon for shells which do not use desktop file metadata
-    QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("okular")));
+    // OkularInk: built in, so it does not depend on the icon theme
+    QIcon windowIcon;
+    for (const int size : {16, 22, 32, 48, 64, 128, 256}) {
+        windowIcon.addFile(QStringLiteral(":/okularink/%1-apps-okularink.png").arg(size), QSize(size, size));
+    }
+    QApplication::setWindowIcon(windowIcon);
 
-    KCrash::initialize();
+    // OkularInk: no KCrash::initialize(), crash reports of this fork must not reach KDE
 
     QCommandLineParser parser;
     // The KDE4 version accepted flags such as -unique with a single dash -> preserve compatibility
