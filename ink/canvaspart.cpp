@@ -171,14 +171,10 @@ CanvasPart::~CanvasPart() = default;
 
 void CanvasPart::updatePaperMenu()
 {
-    QAction *current = m_customPaper;
     const QList<QAction *> papers = m_paperGroup->actions();
     for (QAction *action : papers) {
-        if (action != m_customPaper && action->data().value<QColor>() == m_document->paperColor()) {
-            current = action;
-        }
+        action->setChecked(action->data().value<QColor>() == m_document->paperColor());
     }
-    current->setChecked(true);
 }
 
 void CanvasPart::setupActions()
@@ -381,21 +377,14 @@ void CanvasPart::setupActions()
     };
     const std::pair<QColor, QString> papers[] = {
         {QColor(0xff, 0xff, 0xff), i18n("White Paper")},
-        {QColor(0x26, 0x26, 0x26), i18n("OneNote Gray")},
+        {QColor(0x20, 0x1f, 0x1e), i18n("OneNote Gray")},
         {QColor(0x1e, 0x1e, 0x1e), i18n("Obsidian Gray")},
         {QColor(0x00, 0x00, 0x00), i18n("Black Paper")},
     };
     for (const auto &[color, text] : papers) {
         connect(addPaper(color, text), &QAction::triggered, this, [setPaper, color = color]() { setPaper(color); });
     }
-    m_customPaper = addPaper(QColor(), i18n("Custom Color..."));
-    connect(m_customPaper, &QAction::triggered, this, [this, setPaper]() {
-        const QColor color = QColorDialog::getColor(m_document->paperColor(), widget(), i18n("Paper Color"));
-        if (color.isValid()) {
-            setPaper(color);
-        }
-        updatePaperMenu(); // also after cancelling
-    });
+
     const auto addCommand = [this, ac](const char *name, const QString &text, const char *icon, void (CanvasPart::*slot)()) {
         QAction *action = ac->addAction(QString::fromLatin1(name));
         action->setText(text);

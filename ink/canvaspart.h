@@ -156,7 +156,6 @@ private:
     QActionGroup *m_widthGroup = nullptr;
     QActionGroup *m_backgroundGroup = nullptr;
     QActionGroup *m_paperGroup = nullptr;
-    QAction *m_customPaper = nullptr;
 };
 
 #endif
