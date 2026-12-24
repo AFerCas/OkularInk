@@ -90,8 +90,9 @@ def main():
         return
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         paths = list(pool.map(lambda f: fetch(folder, f), chosen.values()))
+    # .PKGINFO and the like stay out; some packages only have dependencies and hold no ucrt64 folder
     for path in paths:
-        subprocess.run(["tar", "--zstd", "--no-same-owner", "--no-overwrite-dir", "-xf", path, "-C", "/", "ucrt64"], check=True)
+        subprocess.run(["tar", "--zstd", "--no-same-owner", "--no-overwrite-dir", "--anchored", "--exclude=.[A-Z]*", "-xf", path, "-C", "/"], check=True)
     print("unpacked to /ucrt64")
 
 
