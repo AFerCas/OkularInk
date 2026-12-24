@@ -79,6 +79,7 @@ public:
     };
 
     void doCopyAnnotation(AnnotPagePair pair);
+    void addShrinkSymbolAction(QMenu *menu, AnnotPagePair pair, bool enabled); // OkularInk
 
 private:
     Okular::DocumentViewport calculateAnnotationViewport(AnnotPagePair pair) const;

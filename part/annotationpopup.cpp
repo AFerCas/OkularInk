@@ -117,6 +117,24 @@ void AnnotationPopup::exec(const QPoint point)
     menu.exec(point.isNull() ? QCursor::pos() : point);
 }
 
+// OkularInk
+void AnnotationPopup::addShrinkSymbolAction(QMenu *menu, AnnotPagePair pair, bool enabled)
+{
+    if (!NoteSymbol::isLarge(pair.annotation)) {
+        return;
+    }
+    QAction *action = menu->addAction(QIcon::fromTheme(QStringLiteral("zoom-out")), i18n("Make Symbol Smaller"));
+    action->setEnabled(enabled && mDocument->isAllowed(Okular::AllowNotes) && mDocument->canRemovePageAnnotation(pair.annotation));
+    connect(action, &QAction::triggered, menu, [this, pair] {
+        const Okular::NormalizedRect rect = pair.annotation->transformedBoundingRectangle();
+        Okular::Annotation *symbol = NoteSymbol::create(mDocument->page(pair.pageNumber), Okular::NormalizedPoint(rect.left, rect.top), pair.annotation->contents());
+        mDocument->beginUndoMacro(i18n("Make Symbol Smaller"));
+        mDocument->removePageAnnotation(pair.pageNumber, pair.annotation);
+        mDocument->addPageAnnotation(pair.pageNumber, symbol);
+        mDocument->endUndoMacro();
+    });
+}
+
 void AnnotationPopup::addActionsToMenu(QMenu *menu)
 {
     QAction *action = nullptr;
@@ -133,18 +151,7 @@ void AnnotationPopup::addActionsToMenu(QMenu *menu)
         action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), isNoteLink ? i18n("&Open Handwritten Note") : i18n("&Open Pop-up Note"));
         action->setEnabled(onlyOne);
         connect(action, &QAction::triggered, menu, [this, pair] { doOpenAnnotationWindow(pair); });
-        if (NoteSymbol::isLarge(pair.annotation)) {
-            action = menu->addAction(QIcon::fromTheme(QStringLiteral("zoom-out")), i18n("Make Symbol Smaller"));
-            action->setEnabled(onlyOne && mDocument->isAllowed(Okular::AllowNotes) && mDocument->canRemovePageAnnotation(pair.annotation));
-            connect(action, &QAction::triggered, menu, [this, pair] {
-                const Okular::NormalizedRect rect = pair.annotation->transformedBoundingRectangle();
-                Okular::Annotation *symbol = NoteSymbol::create(mDocument->page(pair.pageNumber), Okular::NormalizedPoint(rect.left, rect.top), pair.annotation->contents());
-                mDocument->beginUndoMacro(i18n("Make Symbol Smaller"));
-                mDocument->removePageAnnotation(pair.pageNumber, pair.annotation);
-                mDocument->addPageAnnotation(pair.pageNumber, symbol);
-                mDocument->endUndoMacro();
-            });
-        }
+        addShrinkSymbolAction(menu, pair, onlyOne); // OkularInk
 
         Okular::DocumentViewport vp = calculateAnnotationViewport(pair);
         bool isBookmarked = mDocument->bookmarkManager()->isBookmarked(vp);
@@ -215,6 +222,7 @@ void AnnotationPopup::addActionsToMenu(QMenu *menu)
 
             action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), isNoteLink ? i18n("&Open Handwritten Note") : i18n("&Open Pop-up Note"));
             connect(action, &QAction::triggered, menu, [this, pair] { doOpenAnnotationWindow(pair); });
+            addShrinkSymbolAction(menu, pair, true); // OkularInk
 
             Okular::DocumentViewport vp = calculateAnnotationViewport(pair);
             bool isBookmarked = mDocument->bookmarkManager()->isBookmarked(vp);
