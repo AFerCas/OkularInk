@@ -67,7 +67,7 @@ struct CanvasNote {
     QList<std::pair<int, QJsonValue>> otherItems;
     QString title;
     QString background;
-    bool blackPaper = false;
+    QColor paper = Qt::white;
     QJsonObject raw;
 
     /** For a file in @p folder: relative PDF paths are written for that place. */
@@ -104,17 +104,17 @@ public:
     {
         return m_background;
     }
-    bool blackPaper() const
-    {
-        return m_blackPaper;
-    }
     QColor paperColor() const
     {
-        return m_blackPaper ? Qt::black : Qt::white;
+        return m_paper;
+    }
+    bool darkPaper() const
+    {
+        return m_paper.lightnessF() < 0.5F;
     }
     /** What a new note, or an empty one that says nothing about its paper, looks like. */
-    void setDefaultPaper(const QString &background, bool black);
-    /** The colour as it looks on this paper: dark ink turns light on black, the stored colour stays. */
+    void setDefaultPaper(const QString &background, const QColor &paper);
+    /** The colour as it looks on this paper: dark ink turns light on dark paper, the stored colour stays. */
     QColor onPaper(const QColor &color) const;
     Ink::Brush onPaper(Ink::Brush brush) const;
     QString title() const
@@ -203,7 +203,7 @@ public:
     bool elementAt(QPointF pos, double tolerance, int *stroke, int *item) const;
     QRectF boundsOf(const QList<int> &strokes, const QList<int> &items) const;
     void setBackground(const QString &background);
-    void setBlackPaper(bool black);
+    void setPaperColor(const QColor &color);
 
     /** Rubs out what a round eraser covers on its way from a to b. Returns the area that changed, null if none. */
     static QRectF erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius, bool wholeStrokes = false);
@@ -246,9 +246,9 @@ private:
     QList<CanvasItem> m_items;
     QString m_title;
     QString m_background;
-    bool m_blackPaper = false;
+    QColor m_paper = Qt::white;
     QString m_defaultBackground;
-    bool m_defaultBlack = false;
+    QColor m_defaultPaper = Qt::white;
     QJsonObject m_raw; ///< the file as read, without strokes and items
     QList<std::pair<int, QJsonValue>> m_otherStrokes; ///< entries this version cannot show, with their place
     QList<std::pair<int, QJsonValue>> m_otherItems;

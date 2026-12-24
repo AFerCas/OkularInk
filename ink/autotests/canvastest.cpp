@@ -48,6 +48,7 @@ private Q_SLOTS:
     void exportPageSize();
     void eraser();
     void blackPaper();
+    void grayPaper();
     void scale();
     void recolorAndThicken();
     void copyAndPaste();
@@ -256,6 +257,30 @@ void CanvasTest::eraser()
     QCOMPARE(document.strokes().size(), 5);
 }
 
+void CanvasTest::grayPaper()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("a.okink.json"));
+    QString error;
+    CanvasDocument document;
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    document.setPaperColor(QColor(0x1e, 0x1e, 0x1e));
+    QVERIFY(document.darkPaper());
+    QVERIFY(document.onPaper(QColor(0x11, 0x11, 0x11)).lightnessF() > 0.9);
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    QVERIFY(readAll(path).contains("\"paper\":\"#1e1e1e\""));
+    CanvasDocument second;
+    QVERIFY2(second.load(path, &error), qPrintable(error));
+    QCOMPARE(second.paperColor(), QColor(0x1e, 0x1e, 0x1e));
+    second.setPaperColor(Qt::white);
+    QCOMPARE(second.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    QVERIFY(!readAll(path).contains("\"paper\""));
+    second.undoStack()->undo();
+    QCOMPARE(second.paperColor(), QColor(0x1e, 0x1e, 0x1e));
+    second.undoStack()->redo();
+    QCOMPARE(second.paperColor(), QColor(Qt::white));
+}
+
 void CanvasTest::blackPaper()
 {
     QTemporaryDir dir;
@@ -267,7 +292,7 @@ void CanvasTest::blackPaper()
     document.addStroke(brush, line(20));
     QCOMPARE(document.onPaper(brush).color.name(), QStringLiteral("#111111"));
 
-    document.setBlackPaper(true);
+    document.setPaperColor(Qt::black);
     QVERIFY(document.onPaper(brush).color.lightnessF() > 0.9);
     QCOMPARE(document.strokes().at(0).brush.color.name(), QStringLiteral("#111111")); // the ink itself is not changed
     brush.color = Qt::yellow;
@@ -276,12 +301,12 @@ void CanvasTest::blackPaper()
 
     CanvasDocument second;
     QVERIFY2(second.load(path, &error), qPrintable(error));
-    QVERIFY(second.blackPaper());
+    QVERIFY(second.darkPaper());
     document.undoStack()->undo();
-    QVERIFY(!document.blackPaper());
+    QVERIFY(!document.darkPaper());
     QCOMPARE(document.strokes().size(), 1);
     second.clear();
-    QVERIFY(!second.blackPaper());
+    QVERIFY(!second.darkPaper());
 }
 
 void CanvasTest::scale()
@@ -391,7 +416,7 @@ void CanvasTest::text()
     QCOMPARE(document.items().at(0).rect.width(), 60.0);
 
     // black text shows on black paper
-    document.setBlackPaper(true);
+    document.setPaperColor(Qt::black);
     QImage image(200, 100, QImage::Format_RGB32);
     image.fill(Qt::black);
     QPainter painter(&image);
@@ -463,15 +488,15 @@ void CanvasTest::newPaper()
     QTemporaryDir dir;
     QString error;
     CanvasDocument document;
-    document.setDefaultPaper(QStringLiteral("grid"), true);
-    QVERIFY(document.blackPaper()); // empty and new
+    document.setDefaultPaper(QStringLiteral("grid"), Qt::black);
+    QVERIFY(document.darkPaper()); // empty and new
     QVERIFY(document.undoStack()->isClean());
     // a note that says what it looks like keeps that
     const QString old = dir.filePath(QStringLiteral("old.okink.json"));
     QVERIFY(writeAll(old, "{\"version\":1,\"background\":\"plain\",\"strokes\":[],\"items\":[]}"));
     QVERIFY(document.load(old, &error));
     QCOMPARE(document.background(), QStringLiteral("plain"));
-    QVERIFY(!document.blackPaper());
+    QVERIFY(!document.darkPaper());
     const QString fresh = dir.filePath(QStringLiteral("new.okink.json"));
     QVERIFY(writeAll(fresh, "{\"version\":1,\"strokes\":[],\"items\":[]}"));
     QVERIFY(document.load(fresh, &error));
@@ -881,7 +906,7 @@ void CanvasTest::exportLooks()
     QTemporaryDir temporary;
     for (const bool black : {false, true}) {
         CanvasDocument document;
-        document.setBlackPaper(black);
+        document.setPaperColor(black ? Qt::black : Qt::white);
         document.setBackground(black ? QStringLiteral("grid") : QStringLiteral("lined"));
         int row = 0;
         for (const Ink::Tool tool : {Ink::Tool::Ballpoint, Ink::Tool::Fountain, Ink::Tool::Pencil, Ink::Tool::Marker, Ink::Tool::Highlighter}) {

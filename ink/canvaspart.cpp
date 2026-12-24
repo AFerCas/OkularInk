@@ -159,10 +159,7 @@ CanvasPart::CanvasPart(QObject *parent)
         for (QAction *action : actions) {
             action->setChecked(action->data().toString() == m_document->background());
         }
-        const QList<QAction *> papers = m_paperGroup->actions();
-        for (QAction *action : papers) {
-            action->setChecked(action->data().toBool() == m_document->blackPaper());
-        }
+        updatePaperMenu();
         updateTools();
     });
 
@@ -171,6 +168,18 @@ CanvasPart::CanvasPart(QObject *parent)
 }
 
 CanvasPart::~CanvasPart() = default;
+
+void CanvasPart::updatePaperMenu()
+{
+    QAction *current = m_customPaper;
+    const QList<QAction *> papers = m_paperGroup->actions();
+    for (QAction *action : papers) {
+        if (action != m_customPaper && action->data().value<QColor>() == m_document->paperColor()) {
+            current = action;
+        }
+    }
+    current->setChecked(true);
+}
 
 void CanvasPart::setupActions()
 {
@@ -357,19 +366,36 @@ void CanvasPart::setupActions()
 
     background->addSeparator();
     m_paperGroup = new QActionGroup(this);
-    for (const bool black : {false, true}) {
-        QAction *action = m_paperGroup->addAction(black ? i18n("Black Paper") : i18n("White Paper"));
+    const auto addPaper = [this, background](const QColor &color, const QString &text) {
+        QAction *action = m_paperGroup->addAction(text);
         action->setCheckable(true);
-        action->setData(black);
-        action->setChecked(black == m_document->blackPaper());
-        connect(action, &QAction::triggered, this, [this, black]() {
-            m_view->finishInteraction();
-            m_document->setBlackPaper(black);
-            savePaper();
-        });
+        action->setData(color);
+        action->setChecked(color == m_document->paperColor());
         background->addAction(action);
+        return action;
+    };
+    const auto setPaper = [this](const QColor &color) {
+        m_view->finishInteraction();
+        m_document->setPaperColor(color);
+        savePaper();
+    };
+    const std::pair<QColor, QString> papers[] = {
+        {QColor(0xff, 0xff, 0xff), i18n("White Paper")},
+        {QColor(0x26, 0x26, 0x26), i18n("OneNote Gray")},
+        {QColor(0x1e, 0x1e, 0x1e), i18n("Obsidian Gray")},
+        {QColor(0x00, 0x00, 0x00), i18n("Black Paper")},
+    };
+    for (const auto &[color, text] : papers) {
+        connect(addPaper(color, text), &QAction::triggered, this, [setPaper, color = color]() { setPaper(color); });
     }
-
+    m_customPaper = addPaper(QColor(), i18n("Custom Color..."));
+    connect(m_customPaper, &QAction::triggered, this, [this, setPaper]() {
+        const QColor color = QColorDialog::getColor(m_document->paperColor(), widget(), i18n("Paper Color"));
+        if (color.isValid()) {
+            setPaper(color);
+        }
+        updatePaperMenu(); // also after cancelling
+    });
     const auto addCommand = [this, ac](const char *name, const QString &text, const char *icon, void (CanvasPart::*slot)()) {
         QAction *action = ac->addAction(QString::fromLatin1(name));
         action->setText(text);
@@ -544,7 +570,7 @@ void CanvasPart::loadSettings()
     m_textBold = group.readEntry("Text Bold", m_textBold);
     m_eraserSize = group.readEntry("Eraser Size", m_eraserSize);
     m_eraseWhole = group.readEntry("Erase Whole Strokes", m_eraseWhole);
-    m_document->setDefaultPaper(group.readEntry("Background", QStringLiteral("plain")), group.readEntry("Black Paper", false));
+    m_document->setDefaultPaper(group.readEntry("Background", QStringLiteral("plain")), QColor::fromString(group.readEntry("Paper Color", group.readEntry("Black Paper", false) ? QStringLiteral("#000000") : QStringLiteral("#ffffff"))));
     m_view->setBrush(m_brushes.at(static_cast<int>(m_tool)));
     m_view->setTextStyle(m_textSize, m_textColor, m_textBold);
     applyEraser();
@@ -571,7 +597,7 @@ void CanvasPart::savePaper()
 {
     KConfigGroup group = settings();
     group.writeEntry("Background", m_document->background());
-    group.writeEntry("Black Paper", m_document->blackPaper());
+    group.writeEntry("Paper Color", m_document->paperColor().name());
     group.sync();
 }
 

@@ -101,6 +101,7 @@ private Q_SLOTS:
 
 private:
     void setupActions();
+    void updatePaperMenu();
     QWidget *createSelectionBar();
     static KConfigGroup settings();
     void loadSettings();
@@ -155,6 +156,7 @@ private:
     QActionGroup *m_widthGroup = nullptr;
     QActionGroup *m_backgroundGroup = nullptr;
     QActionGroup *m_paperGroup = nullptr;
+    QAction *m_customPaper = nullptr;
 };
 
 #endif

@@ -362,9 +362,15 @@ QString readBackground(const QJsonObject &root)
     return root.value(QLatin1String("background")).toString(QStringLiteral("plain"));
 }
 
-bool readBlackPaper(const QJsonObject &root)
+/** "black" or "#rrggbb"; anything else is shown as white. */
+QColor readPaper(const QJsonObject &root)
 {
-    return root.value(QLatin1String("paper")).toString() == QLatin1String("black");
+    const QString name = root.value(QLatin1String("paper")).toString();
+    if (name == QLatin1String("black")) {
+        return Qt::black;
+    }
+    const QColor color = name.size() == 7 && name.startsWith(QLatin1Char('#')) ? QColor::fromString(name) : QColor();
+    return color.isValid() ? color : QColor(Qt::white);
 }
 
 /** Puts what this version cannot show back where it was. */
@@ -460,9 +466,9 @@ QByteArray CanvasNote::toJson(const QString &folder) const
     if ((raw.isEmpty() && !root.contains(QLatin1String("background"))) || readBackground(root) != background) {
         root.insert(QStringLiteral("background"), background);
     }
-    if (readBlackPaper(root) != blackPaper) {
-        if (blackPaper) {
-            root.insert(QStringLiteral("paper"), QStringLiteral("black"));
+    if (readPaper(root) != paper) {
+        if (paper != QColor(Qt::white)) {
+            root.insert(QStringLiteral("paper"), paper == QColor(Qt::black) ? QStringLiteral("black") : paper.name());
         } else {
             root.remove(QLatin1String("paper"));
         }
@@ -527,7 +533,7 @@ void CanvasDocument::clear()
     m_items.clear();
     m_title.clear();
     m_background = m_defaultBackground;
-    m_blackPaper = m_defaultBlack;
+    m_paper = m_defaultPaper;
     m_raw = QJsonObject();
     m_path.clear();
     m_diskHash.clear();
@@ -537,13 +543,13 @@ void CanvasDocument::clear()
     Q_EMIT changed();
 }
 
-void CanvasDocument::setDefaultPaper(const QString &background, bool black)
+void CanvasDocument::setDefaultPaper(const QString &background, const QColor &paper)
 {
     m_defaultBackground = background;
-    m_defaultBlack = black;
+    m_defaultPaper = paper.isValid() ? QColor(paper.rgb()) : QColor(Qt::white);
     if (m_path.isEmpty() && isEmpty() && m_undo->count() == 0) {
         m_background = background;
-        m_blackPaper = black;
+        m_paper = m_defaultPaper;
         Q_EMIT changed();
     }
 }
@@ -637,10 +643,10 @@ bool CanvasDocument::read(const QString &path, QByteArray *data, QString *error)
     m_title = root.value(QLatin1String("title")).toString();
     if (strokeArray.isEmpty() && itemArray.isEmpty() && !root.contains(QLatin1String("background"))) {
         m_background = m_defaultBackground; // a new note from a document
-        m_blackPaper = m_defaultBlack;
+        m_paper = m_defaultPaper;
     } else {
         m_background = readBackground(root);
-        m_blackPaper = readBlackPaper(root);
+        m_paper = readPaper(root);
     }
     m_raw = root;
     m_raw.remove(QLatin1String("strokes"));
@@ -654,7 +660,7 @@ bool CanvasDocument::read(const QString &path, QByteArray *data, QString *error)
 
 CanvasNote CanvasDocument::note() const
 {
-    CanvasNote note {m_strokes, m_items, m_otherStrokes, m_otherItems, m_title, m_background, m_blackPaper, m_raw};
+    CanvasNote note {m_strokes, m_items, m_otherStrokes, m_otherItems, m_title, m_background, m_paper, m_raw};
     if (m_openText) {
         const bool known = m_openIndex >= 0 && m_openIndex < note.items.size();
         if (known && m_openText->text.isEmpty()) {
@@ -1338,22 +1344,24 @@ void CanvasDocument::setBackground(const QString &background)
         });
 }
 
-void CanvasDocument::setBlackPaper(bool black)
+void CanvasDocument::setPaperColor(const QColor &color)
 {
-    if (m_blackPaper == black) {
+    const QColor before = m_paper;
+    const QColor after(color.rgb());
+    if (!color.isValid() || before == after) {
         return;
     }
-    const auto apply = [this](bool value) {
-        m_blackPaper = value;
+    const auto apply = [this](const QColor &value) {
+        m_paper = value;
         Q_EMIT changed();
     };
-    push([apply, black]() { apply(black); }, [apply, black]() { apply(!black); });
+    push([apply, after]() { apply(after); }, [apply, before]() { apply(before); });
 }
 
 QColor CanvasDocument::onPaper(const QColor &color) const
 {
     const QColor hsl = color.toHsl();
-    if (m_blackPaper && hsl.lightnessF() < 0.5F) {
+    if (darkPaper() && hsl.lightnessF() < 0.5F) {
         return QColor::fromHslF(std::max(0.0F, hsl.hslHueF()), hsl.hslSaturationF(), 1.0F - hsl.lightnessF()).toRgb();
     }
     return color;
@@ -1466,7 +1474,7 @@ bool CanvasDocument::exportPdf(const QString &path, QString *error) const
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         painter.scale(pageSize.width() / area.width(), pageSize.height() / area.height());
         painter.translate(-area.topLeft());
-        if (m_blackPaper) {
+        if (m_paper != QColor(Qt::white)) {
             painter.fillRect(area, paperColor());
         }
         paintBackground(painter, area);
@@ -1503,7 +1511,13 @@ void CanvasDocument::paintBackground(QPainter &painter, const QRectF &area) cons
     const double firstY = std::ceil(area.top() / step) * step;
 
     painter.save();
-    painter.setPen(QPen(m_blackPaper ? QColor(0x3c, 0x44, 0x50) : QColor(0xc8, 0xd2, 0xe0), dots ? 1.6 : 0.5, Qt::SolidLine, Qt::RoundCap));
+    QColor rule = m_paper == QColor(Qt::black) ? QColor(0x3c, 0x44, 0x50) : QColor(0xc8, 0xd2, 0xe0);
+    if (m_paper != QColor(Qt::black) && m_paper != QColor(Qt::white)) {
+        // a quarter of the way to a grey blue that stands out
+        const QColor far = darkPaper() ? QColor(0xa0, 0xb0, 0xc8) : QColor(0x40, 0x58, 0x80);
+        rule = QColor((3 * m_paper.red() + far.red()) / 4, (3 * m_paper.green() + far.green()) / 4, (3 * m_paper.blue() + far.blue()) / 4);
+    }
+    painter.setPen(QPen(rule, dots ? 1.6 : 0.5, Qt::SolidLine, Qt::RoundCap));
     if (dots) {
         for (double y = firstY; y <= area.bottom(); y += step) {
             for (double x = firstX; x <= area.right(); x += step) {

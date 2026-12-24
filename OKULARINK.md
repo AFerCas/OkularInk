@@ -16,7 +16,7 @@ Okular::ViewerInterface). File `*.okink.json`, format as in the earlier companio
 "points":[[x,y,pressure]]}],"items":[{"id","type":"pdf","path","page","x","y","w","h"} | {"id","type":"image","data":"data:image/png;base64,..","x","y","w","h"} |
 {"id","type":"text","text","size","color","x","y","w","h"}]}`. Lengths and font sizes are points, the height of a text is computed.
 Written only when used: `"bold":true` of a text, `"angle"` of an item (degrees clockwise around the middle of its rectangle),
-`"nibTurn"` of a stroke (degrees the edge of the fountain pen was turned), `"paper":"black"`. A line of a text that starts with
+`"nibTurn"` of a stroke (degrees the edge of the fountain pen was turned), `"paper"` (`"black"` or a colour such as `"#1e1e1e"`). A line of a text that starts with
 `• ` is a bullet and has a hanging indent.
 Every element keeps the JSON it was read from and is written back unchanged until somebody edits it; then only what changed is
 replaced (and `polys`, outlines the companion app computed from the points, is dropped). A `version` other than 1 is not opened.
