@@ -757,6 +757,13 @@ static void settle()
     QTest::qWait(2 * QGuiApplication::styleHints()->mouseDoubleClickInterval());
 }
 
+/** From the paper to the widget, at 100 %. */
+static QPointF onScreen(const CanvasView &view, QPointF at)
+{
+    const QPointF centre(view.width() / 2.0, view.height() / 2.0);
+    return centre + (at - view.insertRect(QSizeF(1, 1)).center()) * (96.0 / 72.0);
+}
+
 void CanvasTest::viewRotate()
 {
     CanvasDocument document;
@@ -769,8 +776,7 @@ void CanvasTest::viewRotate()
     view.selectAll();
     QVERIFY(view.hasSelection());
     // the handle is above the middle of the frame
-    const double scale = 96.0 / 72.0;
-    const QPointF middle(200 * scale, 200 * scale);
+    const QPointF middle = onScreen(view, QPointF(200, 200));
     QPoint handle;
     for (int y = 0; y < 60 && handle.isNull(); ++y) {
         const QPoint at = middle.toPoint() - QPoint(0, y);
@@ -855,13 +861,12 @@ void CanvasTest::viewBar()
     settle();
     view.setMode(CanvasView::Mode::Lasso);
     const double scale = 96.0 / 72.0;
-    const QPoint on = (QPointF(250, 210) * scale).toPoint();
+    const QPoint on = onScreen(view, QPointF(250, 210)).toPoint();
     QTest::mouseClick(&view, Qt::LeftButton, {}, on);
     QVERIFY(view.hasSelection());
     QTRY_VERIFY(bar->isVisible());
-    const QRectF covered(QPointF(bar->pos()) / scale, QSizeF(bar->size()) / scale);
     for (const CanvasStroke &stroke : document.strokes()) {
-        QVERIFY(!covered.intersects(stroke.bounds));
+        QVERIFY(!QRectF(bar->geometry()).intersects(QRectF(onScreen(view, stroke.bounds.topLeft()), stroke.bounds.size() * scale)));
     }
     drag(&view, {on, on + QPoint(20, 20), on + QPoint(40, 40)}, false);
     QTRY_VERIFY(!bar->isVisible());
