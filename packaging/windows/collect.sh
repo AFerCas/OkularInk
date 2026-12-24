@@ -71,13 +71,16 @@ copy_plugins() {
     mkdir -p "$BIN/plugins/$1"
     cp "${files[@]}" "$BIN/plugins/$1/"
 }
-# kiconthemes6/iconengines recolours the icons, without it they are black in dark mode
-for c in platforms styles imageformats iconengines kiconthemes6/iconengines tls kf6/kio; do copy_plugins "$c" required; done
+for c in platforms styles imageformats iconengines tls kf6/kio; do copy_plugins "$c" required; done
 # printing is built into Qt6PrintSupport.dll since Qt 6, older builds have a plugin
 for c in printsupport generic multimedia texttospeech; do copy_plugins "$c" optional; done
 # spell checking with the checker of Windows; the other plugins need libraries and dictionaries we do not ship
 mkdir -p "$BIN/plugins/kf6/sonnet"
 cp "$SYS_PLUGINS/kf6/sonnet/sonnet_ispellchecker.dll" "$BIN/plugins/kf6/sonnet/"
+
+# recolours the icons, without it they are black in dark mode; KIconTheme::initTheme() looks for it next to the exe
+mkdir -p "$BIN/kiconthemes6/iconengines"
+cp "$SYS_PLUGINS/kiconthemes6/iconengines/KIconEnginePlugin.dll" "$BIN/kiconthemes6/iconengines/"
 
 mkdir -p "$BIN/plugins/kf6/parts" "$BIN/plugins/okular_generators"
 cp "$PART" "$BIN/plugins/kf6/parts/"
