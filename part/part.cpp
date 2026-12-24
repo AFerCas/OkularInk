@@ -3203,7 +3203,7 @@ void Part::addHandwrittenNote(int pageNumber, const Okular::NormalizedPoint &poi
     QString error;
     const QString relativePath = NoteLink::create(path, &error);
     if (relativePath.isEmpty()) {
-        KMessageBox::error(widget(), i18n("Could not create the note beside this document: %1", error));
+        KMessageBox::error(widget(), i18n("Could not create the note beside this document.\n%1", error));
         return;
     }
 

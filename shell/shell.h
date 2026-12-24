@@ -183,6 +183,7 @@ private:
     KToggleAction *m_fullScreenAction;
     KToggleAction *m_showMenuBarAction;
     bool m_menuBarWasShown, m_toolBarWasShown;
+    bool m_annotationToolBarBreak = true; // OkularInk: whether it has a row of its own
     bool m_unique;
     QTabWidget *m_tabWidget;
     KToggleAction *m_openInTab;

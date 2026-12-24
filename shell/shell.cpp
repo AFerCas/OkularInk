@@ -268,6 +268,7 @@ Shell::Shell(const QString &serializedOptions)
 
         // then, setup our actions
         setupActions();
+        m_annotationToolBarBreak = KSharedConfig::openConfig()->group(GeneralGroupKey()).readEntry("AnnotationToolBarBreak", true); // OkularInk
         connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &QObject::deleteLater);
         // and integrate the part's GUI with the shell's
         setupGUI(Keys | ToolBar | Save);
@@ -691,6 +692,11 @@ void Shell::writeSettings()
         group.writeEntry(shouldShowMenuBarComingFromFullScreen, m_menuBarWasShown);
         group.writeEntry(shouldShowToolBarComingFromFullScreen, m_toolBarWasShown);
     }
+    // OkularInk
+    if (QToolBar *bar = findChild<QToolBar *>(QStringLiteral("annotationToolBar"), Qt::FindDirectChildrenOnly)) {
+        m_annotationToolBarBreak = toolBarBreak(bar);
+    }
+    KSharedConfig::openConfig()->group(GeneralGroupKey()).writeEntry("AnnotationToolBarBreak", m_annotationToolBarBreak);
     KSharedConfig::openConfig()->sync();
 }
 
@@ -1043,7 +1049,15 @@ void Shell::setActiveTab(int tab)
     // NOTE : createGUI(...) breaks the visibility of the sidebar, so we need
     // to save and restore it
     const bool isSidebarVisible = m_sidebar->isVisible();
+    // OkularInk: a note has no annotation toolbar, and when it comes back it forgets its row
+    const auto annotationToolBar = [this]() { return findChild<QToolBar *>(QStringLiteral("annotationToolBar"), Qt::FindDirectChildrenOnly); };
+    if (QToolBar *bar = annotationToolBar()) {
+        m_annotationToolBarBreak = toolBarBreak(bar);
+    }
     createGUI(m_tabs[tab].part);
+    if (QToolBar *bar = annotationToolBar(); bar && m_annotationToolBarBreak && !toolBarBreak(bar)) {
+        insertToolBarBreak(bar);
+    }
     m_sidebar->setVisible(isSidebarVisible);
 
     // dock KPart's sidebar if new and make it current
