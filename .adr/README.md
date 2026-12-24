@@ -9,4 +9,4 @@ The earlier companion app has its own records in a separate repository (`C:\User
 | [0001](0001-fork-okular-instead-of-companion-app.md) | Make OkularInk a fork of Okular instead of a companion app | Accepted | 2026-12-24 |
 | [0002](0002-store-pressure-strokes-as-parallel-paths-in-one-ink-annotation.md) | Store a pressure-sensitive stroke as many thin paths in one PDF ink annotation | Proposed | 2026-12-24 |
 | [0003](0003-notes-canvas-as-second-tab-type.md) | Show handwritten notes as a second kind of tab in the Okular window | Proposed | 2026-12-24 |
-| [0004](0004-cross-build-windows-version-on-linux.md) | Build the Windows version on Linux with mingw-w64 and MSYS2 packages | Proposed | 2026-12-24 |
+| [0004](0004-cross-build-windows-version-on-linux.md) | Build the Windows version on Linux, for ARM64 first and x86_64 as an option | Proposed | 2026-12-24 |
