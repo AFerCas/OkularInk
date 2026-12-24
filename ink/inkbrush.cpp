@@ -194,7 +194,7 @@ double widthAt(Tool tool, double size, double p)
     return size * (0.86 + 0.28 * p);
 }
 
-std::vector<double> widths(Tool tool, double size, const std::vector<Node> &line)
+std::vector<double> widths(Tool tool, double size, double nibTurn, const std::vector<Node> &line)
 {
     const int n = int(line.size());
     std::vector<double> w(n);
@@ -210,7 +210,7 @@ std::vector<double> widths(Tool tool, double size, const std::vector<Node> &line
     }
     const double total = at[n - 1];
     const double taper = std::min(size * 3, total * 0.4);
-    const double nibAngle = -kPi / 4; // nib edge, up-right on a y-down page
+    const double nibAngle = -kPi / 4 + nibTurn * kPi / 180; // nib edge, up-right on a y-down page
     for (int i = 0; i < n; ++i) {
         const QPointF d = line[std::min(n - 1, i + 1)].p - line[std::max(0, i - 1)].p;
         const double nib = 0.5 + 0.5 * std::abs(std::sin(std::atan2(d.y(), d.x()) - nibAngle));
@@ -741,7 +741,7 @@ Lanes makeLanes(const Brush &brush, const QList<Sample> &samples)
     }
 
     const int n = int(line.size());
-    const std::vector<double> w = widths(tool, size, line);
+    const std::vector<double> w = widths(tool, size, brush.nibTurn, line);
     if (singleLane) {
         double sum = 0;
         for (const double value : w) {

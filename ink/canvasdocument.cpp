@@ -20,6 +20,8 @@
 #include <QSaveFile>
 #include <QTextLayout>
 #include <QTextOption>
+#include <QThread>
+#include <QTransform>
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QUuid>
@@ -80,28 +82,39 @@ void updateLanes(CanvasStroke &stroke)
 constexpr int LayoutPixels = 100; // text is laid out at this size and scaled, so it wraps alike at every zoom and in the PDF
 
 /** Lays out text in a box of @p width points and returns its height. Paints it if there is a painter. */
-double layoutText(const QString &text, double fontSize, double width, QPainter *painter, QPointF topLeft)
+double layoutText(const QString &text, double fontSize, double width, bool bold, QPainter *painter, QPointF topLeft)
 {
-    QString content = text;
-    content.replace(QLatin1Char('\n'), QChar(QChar::LineSeparator));
-    QTextLayout layout(content, CanvasDocument::layoutFont());
+    const QFont font = CanvasDocument::layoutFont(bold);
+    const double bulletWidth = QFontMetricsF(font).horizontalAdvance(CanvasDocument::bullet());
     QTextOption option;
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    layout.setTextOption(option);
     const double scale = fontSize / LayoutPixels;
-    double height = 0;
-    layout.beginLayout();
-    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
-        line.setLineWidth(width / scale);
-        line.setPosition(QPointF(0, height));
-        height += line.height();
-    }
-    layout.endLayout();
     if (painter) {
         painter->save();
         painter->translate(topLeft);
         painter->scale(scale, scale);
-        layout.draw(painter, QPointF(0, 0));
+    }
+    double height = 0;
+    const QStringList paragraphs = text.split(QLatin1Char('\n'));
+    for (const QString &paragraph : paragraphs) {
+        const double indent = paragraph.startsWith(CanvasDocument::bullet()) ? bulletWidth : 0;
+        QTextLayout layout(paragraph, font);
+        layout.setTextOption(option);
+        bool first = true;
+        layout.beginLayout();
+        for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+            const double x = first ? 0 : indent;
+            line.setLineWidth(std::max(1.0, width / scale - x));
+            line.setPosition(QPointF(x, height));
+            height += line.height();
+            first = false;
+        }
+        layout.endLayout();
+        if (painter) {
+            layout.draw(painter, QPointF(0, 0));
+        }
+    }
+    if (painter) {
         painter->restore();
     }
     return height * scale;
@@ -110,6 +123,7 @@ double layoutText(const QString &text, double fontSize, double width, QPainter *
 /** Shifts without computing the lanes again: fast, and the grain of a pencil stays as it is. */
 void translate(CanvasStroke &stroke, QPointF delta)
 {
+    stroke.edited = true;
     for (Ink::Sample &sample : stroke.samples) {
         sample.pos += delta;
     }
@@ -119,41 +133,150 @@ void translate(CanvasStroke &stroke, QPointF delta)
     stroke.bounds.translate(delta);
 }
 
+QTransform turnAround(QPointF centre, double degrees)
+{
+    QTransform transform;
+    transform.translate(centre.x(), centre.y());
+    transform.rotate(degrees);
+    transform.translate(-centre.x(), -centre.y());
+    return transform;
+}
+
+/** -180 to 180, without the dust of many small turns. */
+double normalAngle(double degrees)
+{
+    const double angle = std::remainder(degrees, 360.0);
+    return std::abs(angle) < 0.001 ? 0.0 : angle;
+}
+
+/** A new size for a text, whose beginning stays where it is on the paper even if it is turned. */
+void resizeText(CanvasItem &item, double width)
+{
+    const QPointF corner = turnAround(item.rect.center(), item.angle).map(item.rect.topLeft());
+    const QSizeF size(width, CanvasDocument::textHeight(item.text, item.fontSize, width, item.bold));
+    const QPointF centre = corner + QTransform().rotate(item.angle).map(QPointF(size.width(), size.height()) / 2);
+    item.rect = QRectF(centre - QPointF(size.width(), size.height()) / 2, size);
+}
+
+QString idOf(const QJsonObject &object)
+{
+    return object.value(QLatin1String("id")).toVariant().toString();
+}
+
+/** Alpha and unreadable colours are not used, but stay in the file unless the colour is changed. */
+QColor readColor(const QJsonValue &value, const QColor &fallback)
+{
+    const QColor color = QColor::fromString(value.toString());
+    return color.isValid() ? color : fallback;
+}
+
+void writeColor(QJsonObject &object, const QColor &color, const QColor &fallback)
+{
+    if (!object.contains(QLatin1String("color")) || readColor(object.value(QLatin1String("color")), fallback) != color) {
+        object.insert(QStringLiteral("color"), color.name());
+    }
+}
+
+/** Writes a number unless the one in the file already means the same. */
+void writeNumber(QJsonObject &object, const char *key, double value, double inFile)
+{
+    if (!object.value(QLatin1String(key)).isDouble() || std::abs(inFile - value) > 0.0005) {
+        object.insert(QLatin1String(key), rounded(value));
+    }
+}
+
+QList<Ink::Sample> readSamples(const QJsonValue &points)
+{
+    QList<Ink::Sample> samples;
+    const QJsonArray array = points.toArray();
+    for (const QJsonValue &value : array) {
+        const QJsonArray point = value.toArray();
+        if (point.size() >= 2 && point.at(0).isDouble() && point.at(1).isDouble()) {
+            samples.append(Ink::Sample {QPointF(point.at(0).toDouble(), point.at(1).toDouble()), point.at(2).toDouble(0.5)});
+        }
+    }
+    return samples;
+}
+
+Ink::Brush readBrush(const QJsonObject &object)
+{
+    Ink::Brush brush = Ink::defaultBrush(Ink::toolFromId(object.value(QLatin1String("tool")).toString()));
+    brush.color = readColor(object.value(QLatin1String("color")), brush.color);
+    brush.opacity = object.value(QLatin1String("opacity")).toDouble(brush.opacity);
+    brush.size = object.value(QLatin1String("size")).toDouble(brush.size);
+    brush.nibTurn = object.value(QLatin1String("nibTurn")).toDouble();
+    return brush;
+}
+
 CanvasStroke readStroke(const QJsonObject &object)
 {
     CanvasStroke stroke;
-    stroke.id = object.value(QLatin1String("id")).toVariant().toString();
+    stroke.raw = object;
+    stroke.id = idOf(object);
     if (stroke.id.isEmpty()) {
         stroke.id = newId();
     }
     stroke.toolName = object.value(QLatin1String("tool")).toString();
-    stroke.brush = Ink::defaultBrush(Ink::toolFromId(stroke.toolName));
-    const QColor color = QColor::fromString(object.value(QLatin1String("color")).toString());
-    if (color.isValid()) {
-        stroke.brush.color = color;
-    }
-    stroke.brush.opacity = object.value(QLatin1String("opacity")).toDouble(stroke.brush.opacity);
-    stroke.brush.size = object.value(QLatin1String("size")).toDouble(stroke.brush.size);
-    const QJsonArray points = object.value(QLatin1String("points")).toArray();
-    for (const QJsonValue &value : points) {
-        const QJsonArray point = value.toArray();
-        if (point.size() >= 2) {
-            stroke.samples.append(Ink::Sample {QPointF(point.at(0).toDouble(), point.at(1).toDouble()), point.at(2).toDouble(0.5)});
-        }
-    }
-    stroke.extra = object;
-    // "polys" are outlines the companion app computed from the points
-    for (const char *key : {"id", "tool", "color", "opacity", "size", "points", "polys"}) {
-        stroke.extra.remove(QLatin1String(key));
-    }
+    stroke.brush = readBrush(object);
+    stroke.samples = readSamples(object.value(QLatin1String("points")));
     return stroke;
 }
 
-CanvasItem readItem(const QJsonObject &object)
+QJsonObject strokeToJson(const CanvasStroke &stroke)
+{
+    if (!stroke.edited && !stroke.raw.isEmpty()) {
+        return stroke.raw;
+    }
+    QJsonObject object = stroke.raw;
+    object.remove(QLatin1String("polys")); // outlines the companion app computed from the points
+    if (idOf(object) != stroke.id) {
+        object.insert(QStringLiteral("id"), stroke.id);
+    }
+    if (object.value(QLatin1String("tool")).toString() != stroke.toolName) {
+        object.insert(QStringLiteral("tool"), stroke.toolName);
+    }
+    const Ink::Brush before = readBrush(object);
+    writeColor(object, stroke.brush.color, Ink::defaultBrush(stroke.brush.tool).color);
+    writeNumber(object, "opacity", stroke.brush.opacity, before.opacity);
+    writeNumber(object, "size", stroke.brush.size, before.size);
+    if (stroke.brush.nibTurn != 0) {
+        writeNumber(object, "nibTurn", stroke.brush.nibTurn, before.nibTurn);
+    } else {
+        object.remove(QLatin1String("nibTurn"));
+    }
+    const QList<Ink::Sample> old = stroke.raw.isEmpty() ? QList<Ink::Sample>() : readSamples(object.value(QLatin1String("points")));
+    const bool same = std::equal(old.begin(), old.end(), stroke.samples.begin(), stroke.samples.end(), [](const Ink::Sample &a, const Ink::Sample &b) { return a.pos == b.pos && a.pressure == b.pressure; });
+    if (!same) {
+        QJsonArray points;
+        for (const Ink::Sample &sample : stroke.samples) {
+            points.append(QJsonArray {rounded(sample.pos.x()), rounded(sample.pos.y()), rounded(sample.pressure)});
+        }
+        object.insert(QStringLiteral("points"), points);
+    }
+    return object;
+}
+
+double readFontSize(const QJsonObject &object)
+{
+    return std::clamp(object.value(QLatin1String("size")).toDouble(14), 1.0, 1000.0);
+}
+
+const QColor TextColor(0x11, 0x11, 0x11);
+
+/** @p folder is where the note is, empty if it has no file. */
+QString filePath(const QString &path, const QString &folder)
+{
+    if (path.isEmpty() || folder.isEmpty() || QFileInfo(path).isAbsolute()) {
+        return path;
+    }
+    return QDir::cleanPath(QDir(folder).absoluteFilePath(path));
+}
+
+CanvasItem readItem(const QJsonObject &object, const QString &folder)
 {
     CanvasItem item;
     item.raw = object;
-    item.id = object.value(QLatin1String("id")).toVariant().toString();
+    item.id = idOf(object);
     if (item.id.isEmpty()) {
         item.id = newId();
     }
@@ -162,28 +285,213 @@ CanvasItem readItem(const QJsonObject &object)
                        object.value(QLatin1String("w")).toDouble(),
                        object.value(QLatin1String("h")).toDouble());
     const QString type = object.value(QLatin1String("type")).toString();
-    if (type == QLatin1String("pdf")) {
+    if (type == QLatin1String("pdf") && object.value(QLatin1String("path")).isString()) {
         item.type = CanvasItem::Type::Pdf;
         item.path = object.value(QLatin1String("path")).toString();
+        item.file = filePath(item.path, folder);
         item.page = object.value(QLatin1String("page")).toInt();
-    } else if (type == QLatin1String("image")) {
+    } else if (type == QLatin1String("image") && object.value(QLatin1String("data")).isString()) {
         item.type = CanvasItem::Type::Image;
         item.data = object.value(QLatin1String("data")).toString();
         const qsizetype comma = item.data.indexOf(QLatin1Char(','));
         item.image.loadFromData(QByteArray::fromBase64(item.data.mid(comma + 1).toLatin1()));
-    } else if (type == QLatin1String("text")) {
+    } else if (type == QLatin1String("text") && object.value(QLatin1String("text")).isString()) {
         item.type = CanvasItem::Type::Text;
         item.text = object.value(QLatin1String("text")).toString();
-        item.fontSize = std::clamp(object.value(QLatin1String("size")).toDouble(14), 1.0, 1000.0);
-        item.color = QColor::fromString(object.value(QLatin1String("color")).toString());
-        if (!item.color.isValid()) {
-            item.color = QColor(0x11, 0x11, 0x11);
-        }
-        item.rect.setWidth(std::max(item.rect.width(), item.fontSize));
-        item.rect.setHeight(CanvasDocument::textHeight(item.text, item.fontSize, item.rect.width()));
+        item.fontSize = readFontSize(object);
+        item.color = readColor(object.value(QLatin1String("color")), TextColor);
+        item.bold = object.value(QLatin1String("bold")).toBool();
+        item.angle = normalAngle(object.value(QLatin1String("angle")).toDouble());
+        resizeText(item, std::max(item.rect.width(), item.fontSize));
+    }
+    if (item.type != CanvasItem::Type::Unknown) {
+        item.angle = normalAngle(object.value(QLatin1String("angle")).toDouble());
     }
     return item;
 }
+
+QJsonObject itemToJson(const CanvasItem &item, const QString &folder)
+{
+    QJsonObject object = item.raw;
+    const bool moved = item.type == CanvasItem::Type::Pdf && (object.isEmpty() || filePath(item.path, folder) != item.file);
+    if (moved) {
+        // the note goes to another folder; an absolute path stays one
+        const QString path = QFileInfo(item.path).isAbsolute() || folder.isEmpty() ? item.file : QDir(folder).relativeFilePath(item.file);
+        object.insert(QStringLiteral("path"), path);
+    }
+    if (item.type == CanvasItem::Type::Unknown || (!item.edited && !item.raw.isEmpty())) {
+        return object;
+    }
+    if (idOf(object) != item.id) {
+        object.insert(QStringLiteral("id"), item.id);
+    }
+    const auto put = [&object](const char *key, const QJsonValue &value) { object.insert(QLatin1String(key), value); };
+    if (item.type == CanvasItem::Type::Pdf) {
+        put("type", QStringLiteral("pdf"));
+        if (object.value(QLatin1String("page")).toInt() != item.page || !object.contains(QLatin1String("page"))) {
+            put("page", item.page);
+        }
+    } else if (item.type == CanvasItem::Type::Text) {
+        put("type", QStringLiteral("text"));
+        put("text", item.text);
+        writeNumber(object, "size", item.fontSize, readFontSize(object));
+        writeColor(object, item.color, TextColor);
+        if (item.bold) {
+            put("bold", true);
+        } else {
+            object.remove(QLatin1String("bold"));
+        }
+    } else {
+        put("type", QStringLiteral("image"));
+        put("data", item.data);
+    }
+    put("x", rounded(item.rect.x()));
+    put("y", rounded(item.rect.y()));
+    put("w", rounded(item.rect.width()));
+    put("h", rounded(item.rect.height()));
+    if (item.angle != 0) {
+        put("angle", rounded(item.angle));
+    } else {
+        object.remove(QLatin1String("angle"));
+    }
+    return object;
+}
+
+QString readBackground(const QJsonObject &root)
+{
+    return root.value(QLatin1String("background")).toString(QStringLiteral("plain"));
+}
+
+bool readBlackPaper(const QJsonObject &root)
+{
+    return root.value(QLatin1String("paper")).toString() == QLatin1String("black");
+}
+
+/** Puts what this version cannot show back where it was. */
+void putBack(QJsonArray &array, const QList<std::pair<int, QJsonValue>> &others)
+{
+    for (const auto &[index, value] : others) {
+        array.insert(std::min(qsizetype(index), array.size()), value);
+    }
+}
+
+struct Outcome {
+    CanvasDocument::SaveResult result = CanvasDocument::SaveResult::Error;
+    QString error;
+    QByteArray hash;
+};
+
+/** What replaces a file. @p known is the hash of the content the note knows, empty for a file it does not know. */
+Outcome writeNote(const CanvasNote &note, const QString &path, bool overwrite, const QByteArray &known)
+{
+    Outcome outcome;
+    const QFileInfo info(path);
+    const auto check = [&]() {
+        QFile current(path);
+        if (!current.exists()) {
+            return known.isEmpty() ? CanvasDocument::SaveResult::Ok : CanvasDocument::SaveResult::Missing;
+        }
+        if (known.isEmpty()) {
+            return CanvasDocument::SaveResult::Conflict; // exists, but is not this note
+        }
+        QByteArray content;
+        if (current.open(QIODevice::ReadOnly)) {
+            content = current.readAll();
+        }
+        if (!current.isOpen() || current.error() != QFileDevice::NoError) {
+            outcome.error = current.errorString(); // locked for the moment, says nothing about its content
+            return CanvasDocument::SaveResult::Error;
+        }
+        return hashOf(content) == known ? CanvasDocument::SaveResult::Ok : CanvasDocument::SaveResult::Conflict;
+    };
+    if (!overwrite) {
+        outcome.result = check();
+        if (outcome.result != CanvasDocument::SaveResult::Ok) {
+            return outcome;
+        }
+        outcome.result = CanvasDocument::SaveResult::Error;
+    }
+    if (!QDir().mkpath(info.absolutePath())) {
+        outcome.error = i18n("Could not create the folder %1.", info.absolutePath());
+        return outcome;
+    }
+    const QByteArray data = note.toJson(info.absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.flush()) {
+        outcome.error = file.errorString();
+        return outcome; // an uncommitted QSaveFile leaves the old file alone
+    }
+    if (!overwrite) { // again: writing took a while
+        const CanvasDocument::SaveResult now = check();
+        if (now != CanvasDocument::SaveResult::Ok) {
+            file.cancelWriting();
+            outcome.result = now;
+            return outcome;
+        }
+    }
+    if (!file.commit()) {
+        outcome.error = file.errorString();
+        return outcome;
+    }
+    outcome.result = CanvasDocument::SaveResult::Ok;
+    outcome.hash = hashOf(data);
+    return outcome;
+}
+}
+
+QByteArray CanvasNote::toJson(const QString &folder) const
+{
+    QJsonArray strokeArray;
+    for (const CanvasStroke &stroke : strokes) {
+        strokeArray.append(strokeToJson(stroke));
+    }
+    putBack(strokeArray, otherStrokes);
+    QJsonArray itemArray;
+    for (const CanvasItem &item : items) {
+        itemArray.append(itemToJson(item, folder));
+    }
+    putBack(itemArray, otherItems);
+
+    QJsonObject root = raw;
+    root.insert(QStringLiteral("version"), 1);
+    if (!root.contains(QLatin1String("title"))) {
+        root.insert(QStringLiteral("title"), title);
+    }
+    if ((raw.isEmpty() && !root.contains(QLatin1String("background"))) || readBackground(root) != background) {
+        root.insert(QStringLiteral("background"), background);
+    }
+    if (readBlackPaper(root) != blackPaper) {
+        if (blackPaper) {
+            root.insert(QStringLiteral("paper"), QStringLiteral("black"));
+        } else {
+            root.remove(QLatin1String("paper"));
+        }
+    }
+    root.insert(QStringLiteral("strokes"), strokeArray);
+    root.insert(QStringLiteral("items"), itemArray);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+/** One save in another thread. */
+struct CanvasDocument::Job {
+    CanvasNote note;
+    QString path;
+    QByteArray known;
+    bool draft = false;
+    qint64 revision = 0;
+    std::optional<CanvasItem> openText;
+    Outcome outcome;
+    std::unique_ptr<QThread> thread;
+};
+
+QRectF CanvasItem::bounds() const
+{
+    return angle == 0 ? rect : turnAround(rect.center(), angle).mapRect(rect);
+}
+
+bool CanvasItem::contains(QPointF pos, double margin) const
+{
+    return rect.adjusted(-margin, -margin, margin, margin).contains(angle == 0 ? pos : turnAround(rect.center(), -angle).map(pos));
 }
 
 CanvasDocument::CanvasDocument(QObject *parent)
@@ -193,6 +501,14 @@ CanvasDocument::CanvasDocument(QObject *parent)
     , m_undo(new QUndoStack(this))
     , m_pdfCache(200 * 1024)
 {
+    connect(m_undo, &QUndoStack::indexChanged, this, [this]() { ++m_revision; });
+}
+
+CanvasDocument::~CanvasDocument()
+{
+    if (m_job) {
+        m_job->thread->wait();
+    }
 }
 
 void CanvasDocument::push(const std::function<void()> &redo, const std::function<void()> &undo)
@@ -202,16 +518,22 @@ void CanvasDocument::push(const std::function<void()> &redo, const std::function
 
 void CanvasDocument::clear()
 {
+    finishSaving();
+    m_openText.reset();
+    m_savedText.reset();
+    m_otherStrokes.clear();
+    m_otherItems.clear();
     m_strokes.clear();
     m_items.clear();
     m_title.clear();
     m_background = m_defaultBackground;
     m_blackPaper = m_defaultBlack;
-    m_extra = QJsonObject();
+    m_raw = QJsonObject();
     m_path.clear();
     m_diskHash.clear();
     m_pdfCache.clear();
     m_undo->clear();
+    m_savedRevision = m_revision;
     Q_EMIT changed();
 }
 
@@ -228,18 +550,44 @@ void CanvasDocument::setDefaultPaper(const QString &background, bool black)
 
 bool CanvasDocument::load(const QString &path, QString *error)
 {
+    finishSaving();
+    QByteArray data;
+    if (!read(path, &data, error)) {
+        return false;
+    }
+    m_path = QFileInfo(path).absoluteFilePath();
+    m_diskHash = hashOf(data);
+    return true;
+}
+
+bool CanvasDocument::loadDraft(const QString &path, QString *error)
+{
+    finishSaving();
+    QByteArray data;
+    if (!read(path, &data, error)) {
+        return false;
+    }
+    m_path.clear();
+    m_diskHash.clear();
+    m_raw = QJsonObject();
+    m_undo->resetClean(); // it still has no file
+    return true;
+}
+
+bool CanvasDocument::read(const QString &path, QByteArray *data, QString *error)
+{
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         *error = file.errorString();
         return false;
     }
-    const QByteArray data = file.readAll();
+    *data = file.readAll();
     if (file.error() != QFileDevice::NoError) {
         *error = file.errorString();
         return false;
     }
 
-    QByteArray json = data;
+    QByteArray json = *data;
     if (json.startsWith(QByteArray("\xef\xbb\xbf"))) {
         json.remove(0, 3);
     }
@@ -250,145 +598,206 @@ bool CanvasDocument::load(const QString &path, QString *error)
         *error = i18n("The file is not a readable note.");
         return false;
     }
-    if (root.value(QLatin1String("version")).toInt(1) > 1) {
-        *error = i18n("The note was written by a newer version of OkularInk.");
+    const QJsonValue version = root.value(QLatin1String("version"));
+    if (!version.isUndefined() && !(version.isDouble() && version.toDouble() == 1.0)) {
+        *error = i18n("The note was written by another version of OkularInk, which this one does not know.");
         return false;
     }
 
+    const QString folder = QFileInfo(path).absolutePath();
     QList<CanvasStroke> strokes;
+    QList<std::pair<int, QJsonValue>> otherStrokes;
     const QJsonArray strokeArray = root.value(QLatin1String("strokes")).toArray();
-    for (const QJsonValue &value : strokeArray) {
-        CanvasStroke stroke = readStroke(value.toObject());
-        if (!stroke.samples.isEmpty()) {
+    for (int i = 0; i < strokeArray.size(); ++i) {
+        CanvasStroke stroke = readStroke(strokeArray.at(i).toObject());
+        if (stroke.samples.isEmpty()) {
+            otherStrokes.append({i, strokeArray.at(i)});
+        } else {
             updateLanes(stroke);
             strokes.append(stroke);
         }
     }
     QList<CanvasItem> items;
+    QList<std::pair<int, QJsonValue>> otherItems;
     const QJsonArray itemArray = root.value(QLatin1String("items")).toArray();
-    for (const QJsonValue &value : itemArray) {
-        items.append(readItem(value.toObject()));
+    for (int i = 0; i < itemArray.size(); ++i) {
+        if (itemArray.at(i).isObject()) {
+            items.append(readItem(itemArray.at(i).toObject(), folder));
+        } else {
+            otherItems.append({i, itemArray.at(i)});
+        }
     }
 
     m_strokes = strokes;
     m_items = items;
+    m_otherStrokes = otherStrokes;
+    m_otherItems = otherItems;
+    m_openText.reset();
+    m_savedText.reset();
     m_title = root.value(QLatin1String("title")).toString();
-    if (strokes.isEmpty() && items.isEmpty() && !root.contains(QLatin1String("background"))) {
+    if (strokeArray.isEmpty() && itemArray.isEmpty() && !root.contains(QLatin1String("background"))) {
         m_background = m_defaultBackground; // a new note from a document
         m_blackPaper = m_defaultBlack;
     } else {
-        m_background = root.value(QLatin1String("background")).toString(QStringLiteral("plain"));
-        m_blackPaper = root.value(QLatin1String("paper")).toString() == QLatin1String("black");
+        m_background = readBackground(root);
+        m_blackPaper = readBlackPaper(root);
     }
-    m_extra = root;
-    for (const char *key : {"version", "title", "background", "paper", "strokes", "items"}) {
-        m_extra.remove(QLatin1String(key));
-    }
-    m_path = QFileInfo(path).absoluteFilePath();
-    m_diskHash = hashOf(data);
+    m_raw = root;
+    m_raw.remove(QLatin1String("strokes"));
+    m_raw.remove(QLatin1String("items"));
     m_pdfCache.clear();
     m_undo->clear();
+    m_savedRevision = m_revision;
     Q_EMIT changed();
     return true;
 }
 
-QByteArray CanvasDocument::toJson() const
+CanvasNote CanvasDocument::note() const
 {
-    QJsonArray strokes;
-    for (const CanvasStroke &stroke : m_strokes) {
-        QJsonArray points;
-        for (const Ink::Sample &sample : stroke.samples) {
-            points.append(QJsonArray {rounded(sample.pos.x()), rounded(sample.pos.y()), rounded(sample.pressure)});
+    CanvasNote note {m_strokes, m_items, m_otherStrokes, m_otherItems, m_title, m_background, m_blackPaper, m_raw};
+    if (m_openText) {
+        const bool known = m_openIndex >= 0 && m_openIndex < note.items.size();
+        if (known && m_openText->text.isEmpty()) {
+            note.items.removeAt(m_openIndex);
+        } else if (known) {
+            note.items[m_openIndex] = *m_openText;
+        } else if (!m_openText->text.isEmpty()) {
+            note.items.append(*m_openText);
         }
-        QJsonObject object = stroke.extra;
-        object.insert(QStringLiteral("id"), stroke.id);
-        object.insert(QStringLiteral("tool"), stroke.toolName);
-        object.insert(QStringLiteral("color"), stroke.brush.color.name());
-        object.insert(QStringLiteral("opacity"), stroke.brush.opacity);
-        object.insert(QStringLiteral("size"), stroke.brush.size);
-        object.insert(QStringLiteral("points"), points);
-        strokes.append(object);
     }
-
-    QJsonArray items;
-    for (const CanvasItem &item : m_items) {
-        items.append(itemToJson(item));
-    }
-
-    QJsonObject root = m_extra;
-    root.insert(QStringLiteral("version"), 1);
-    root.insert(QStringLiteral("title"), m_title);
-    root.insert(QStringLiteral("background"), m_background);
-    if (m_blackPaper) {
-        root.insert(QStringLiteral("paper"), QStringLiteral("black"));
-    }
-    root.insert(QStringLiteral("strokes"), strokes);
-    root.insert(QStringLiteral("items"), items);
-    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return note;
 }
 
-QJsonObject CanvasDocument::itemToJson(const CanvasItem &item) const
+static bool sameText(const std::optional<CanvasItem> &a, const std::optional<CanvasItem> &b)
 {
-    QJsonObject object = item.raw;
-    if (item.type == CanvasItem::Type::Unknown) {
-        return object;
+    if (!a || !b) {
+        return a.has_value() == b.has_value();
     }
-    object.insert(QStringLiteral("id"), item.id);
-    if (item.type == CanvasItem::Type::Pdf) {
-        object.insert(QStringLiteral("type"), QStringLiteral("pdf"));
-        object.insert(QStringLiteral("path"), item.path);
-        object.insert(QStringLiteral("page"), item.page);
-    } else if (item.type == CanvasItem::Type::Text) {
-        object.insert(QStringLiteral("type"), QStringLiteral("text"));
-        object.insert(QStringLiteral("text"), item.text);
-        object.insert(QStringLiteral("size"), rounded(item.fontSize));
-        object.insert(QStringLiteral("color"), item.color.name());
-    } else {
-        object.insert(QStringLiteral("type"), QStringLiteral("image"));
-        object.insert(QStringLiteral("data"), item.data);
+    return a->text == b->text && a->fontSize == b->fontSize && a->color == b->color && a->bold == b->bold && a->rect.topLeft() == b->rect.topLeft();
+}
+
+void CanvasDocument::setOpenText(const std::optional<CanvasItem> &item, int index)
+{
+    m_openText = item;
+    m_openIndex = index;
+}
+
+bool CanvasDocument::needsSave() const
+{
+    return m_revision != m_savedRevision || !sameText(m_openText, m_savedText);
+}
+
+bool CanvasDocument::isUnsaved() const
+{
+    if (m_path.isEmpty()) {
+        return !m_undo->isClean() || m_openText;
     }
-    object.insert(QStringLiteral("x"), rounded(item.rect.x()));
-    object.insert(QStringLiteral("y"), rounded(item.rect.y()));
-    object.insert(QStringLiteral("w"), rounded(item.rect.width()));
-    object.insert(QStringLiteral("h"), rounded(item.rect.height()));
-    return object;
+    // undone back to what is in the file counts as saved
+    return needsSave() && !(m_undo->isClean() && sameText(m_openText, m_savedText));
 }
 
 CanvasDocument::SaveResult CanvasDocument::save(const QString &path, bool overwrite, QString *error)
 {
-    const QFileInfo info(path);
-    const QString absolute = info.absoluteFilePath();
-
-    if (!overwrite && info.exists()) {
-        QFile current(absolute);
-        if (absolute != m_path || !current.open(QIODevice::ReadOnly) || hashOf(current.readAll()) != m_diskHash) {
-            return SaveResult::Conflict;
-        }
-    }
-
-    if (!QDir().mkpath(info.absolutePath())) {
-        *error = i18n("Could not create the folder %1.", info.absolutePath());
-        return SaveResult::Error;
-    }
-
-    if (m_title.isEmpty()) {
-        m_title = info.fileName();
+    finishSaving();
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    if (m_title.isEmpty() && !m_raw.contains(QLatin1String("title"))) {
+        m_title = QFileInfo(path).fileName();
         if (m_title.endsWith(QLatin1String(".okink.json"), Qt::CaseInsensitive)) {
             m_title.chop(11);
         }
     }
-
-    const QByteArray data = toJson();
-    QSaveFile file(absolute);
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
-        *error = file.errorString();
-        return SaveResult::Error; // an uncommitted QSaveFile leaves the old file alone
+    const Outcome outcome = writeNote(note(), absolute, overwrite, absolute == m_path ? m_diskHash : QByteArray());
+    if (outcome.result != SaveResult::Ok) {
+        *error = outcome.error;
+        return outcome.result;
     }
-
-    m_path = absolute;
-    m_diskHash = hashOf(data);
-    m_undo->setClean();
+    if (m_path != absolute) {
+        m_path = absolute;
+        m_pdfCache.clear();
+    }
+    m_diskHash = outcome.hash;
+    m_savedRevision = m_revision;
+    m_savedText = m_openText;
+    if (m_openText) {
+        m_undo->resetClean(); // the file is ahead of what undo knows
+    } else {
+        m_undo->setClean();
+    }
     return SaveResult::Ok;
+}
+
+void CanvasDocument::saveInBackground()
+{
+    if (!m_path.isEmpty()) {
+        startJob(m_path, false);
+    }
+}
+
+void CanvasDocument::saveDraftInBackground(const QString &path)
+{
+    startJob(path, true);
+}
+
+bool CanvasDocument::saveDraft(const QString &path, QString *error)
+{
+    finishSaving();
+    const Outcome outcome = writeNote(note(), path, true, QByteArray());
+    *error = outcome.error;
+    if (outcome.result == SaveResult::Ok) {
+        m_savedRevision = m_revision;
+        m_savedText = m_openText;
+        return true;
+    }
+    return false;
+}
+
+void CanvasDocument::startJob(const QString &path, bool draft)
+{
+    finishSaving();
+    m_job = std::make_unique<Job>();
+    Job *job = m_job.get();
+    job->note = note();
+    job->path = path;
+    job->known = m_diskHash;
+    job->draft = draft;
+    job->revision = m_revision;
+    job->openText = m_openText;
+    // the thread only touches its job, which lives until it was waited for
+    job->thread.reset(QThread::create([job]() { job->outcome = writeNote(job->note, job->path, job->draft, job->draft ? QByteArray() : job->known); }));
+    connect(job->thread.get(), &QThread::finished, this, [this, job]() {
+        if (m_job.get() == job) {
+            takeJob();
+        }
+    });
+    job->thread->start(QThread::LowPriority);
+}
+
+void CanvasDocument::finishSaving()
+{
+    if (m_job) {
+        takeJob();
+    }
+}
+
+void CanvasDocument::takeJob()
+{
+    const std::unique_ptr<Job> job = std::move(m_job);
+    job->thread->wait();
+    const Outcome &outcome = job->outcome;
+    if (outcome.result == SaveResult::Ok) {
+        m_savedRevision = job->revision;
+        m_savedText = job->openText;
+        if (!job->draft) {
+            m_diskHash = outcome.hash;
+            if (job->revision == m_revision && !job->openText) {
+                m_undo->setClean();
+            } else {
+                // the state in the file is not the one undo would call clean
+                m_undo->resetClean();
+            }
+        }
+    }
+    Q_EMIT backgroundSaved(outcome.result, outcome.error);
 }
 
 void CanvasDocument::addStroke(const Ink::Brush &brush, const QList<Ink::Sample> &samples)
@@ -424,6 +833,7 @@ void CanvasDocument::shapeLastStroke(const QList<QList<Ink::Sample>> &shape)
     for (const QList<Ink::Sample> &samples : shape) {
         CanvasStroke stroke = drawn;
         stroke.id = newId();
+        stroke.raw = QJsonObject();
         stroke.samples = samples;
         updateLanes(stroke);
         strokes.append(stroke);
@@ -471,6 +881,7 @@ void CanvasDocument::addPdfPage(const QString &path, int page, const QRectF &rec
     item.type = CanvasItem::Type::Pdf;
     item.rect = rect;
     item.path = path;
+    item.file = path;
     item.page = page;
     appendItem(item);
 }
@@ -535,6 +946,7 @@ void CanvasDocument::replaceElements(const QList<int> &strokes, const QList<Canv
 
 static void setRect(CanvasItem &item, const QRectF &rect)
 {
+    item.edited = true;
     item.rect = rect;
     // unknown items are written from their raw object
     item.raw.insert(QStringLiteral("x"), rect.x());
@@ -575,6 +987,7 @@ void CanvasDocument::scaleElements(const QList<int> &strokes, const QList<int> &
             sample.pos = origin + (sample.pos - origin) * factor;
         }
         stroke.brush.size *= factor;
+        stroke.edited = true;
         updateLanes(stroke);
         newStrokes.append(stroke);
     }
@@ -588,6 +1001,35 @@ void CanvasDocument::scaleElements(const QList<int> &strokes, const QList<int> &
     replaceElements(strokes, newStrokes, items, newItems);
 }
 
+void CanvasDocument::rotateElements(const QList<int> &strokes, const QList<int> &items, QPointF centre, double degrees)
+{
+    if ((strokes.isEmpty() && items.isEmpty()) || normalAngle(degrees) == 0) {
+        return;
+    }
+    const QTransform turn = turnAround(centre, degrees);
+    QList<CanvasStroke> newStrokes;
+    for (const int index : strokes) {
+        CanvasStroke stroke = m_strokes.at(index);
+        for (Ink::Sample &sample : stroke.samples) {
+            sample.pos = turn.map(sample.pos);
+        }
+        stroke.brush.nibTurn = normalAngle(stroke.brush.nibTurn + degrees); // thick and thin stay where they were
+        stroke.edited = true;
+        updateLanes(stroke);
+        newStrokes.append(stroke);
+    }
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        CanvasItem item = m_items.at(index);
+        setRect(item, item.rect.translated(turn.map(item.rect.center()) - item.rect.center()));
+        if (item.type != CanvasItem::Type::Unknown) {
+            item.angle = normalAngle(item.angle + degrees);
+        }
+        newItems.append(item);
+    }
+    replaceElements(strokes, newStrokes, items, newItems);
+}
+
 void CanvasDocument::recolorElements(const QList<int> &strokes, const QList<int> &items, const QColor &color)
 {
     QList<int> changedStrokes;
@@ -596,6 +1038,7 @@ void CanvasDocument::recolorElements(const QList<int> &strokes, const QList<int>
         CanvasStroke stroke = m_strokes.at(index);
         if (stroke.brush.color != color) {
             stroke.brush.color = color;
+            stroke.edited = true;
             changedStrokes.append(index);
             newStrokes.append(stroke);
         }
@@ -606,6 +1049,7 @@ void CanvasDocument::recolorElements(const QList<int> &strokes, const QList<int>
         CanvasItem item = m_items.at(index);
         if (item.type == CanvasItem::Type::Text && item.color != color) {
             item.color = color;
+            item.edited = true;
             changedItems.append(index);
             newItems.append(item);
         }
@@ -621,6 +1065,7 @@ void CanvasDocument::thickenElements(const QList<int> &strokes, const QList<int>
     for (const int index : strokes) {
         CanvasStroke stroke = m_strokes.at(index);
         stroke.brush.size = std::clamp(stroke.brush.size * factor, 0.3, 100.0);
+        stroke.edited = true;
         updateLanes(stroke);
         newStrokes.append(stroke);
     }
@@ -630,7 +1075,8 @@ void CanvasDocument::thickenElements(const QList<int> &strokes, const QList<int>
         CanvasItem item = m_items.at(index);
         if (item.type == CanvasItem::Type::Text) {
             item.fontSize = std::clamp(item.fontSize * factor, 4.0, 400.0);
-            item.rect.setHeight(textHeight(item.text, item.fontSize, item.rect.width()));
+            resizeText(item, item.rect.width());
+            item.edited = true;
             texts.append(index);
             newItems.append(item);
         }
@@ -651,11 +1097,12 @@ QByteArray CanvasDocument::copyElements(QList<int> strokes, QList<int> items) co
     for (const int index : std::as_const(items)) {
         CanvasItem item = m_items.at(index);
         if (item.type == CanvasItem::Type::Pdf) {
-            item.path = resolvedPath(item.path); // the other note may be in another folder
+            item.path = item.file; // the other note may be in another folder
+            item.raw.insert(QStringLiteral("path"), item.file);
         }
         copy.m_items.append(item);
     }
-    return copy.toJson();
+    return copy.note().toJson(QString());
 }
 
 static bool readElements(const QByteArray &data, QList<CanvasStroke> *strokes, QList<CanvasItem> *items)
@@ -671,7 +1118,7 @@ static bool readElements(const QByteArray &data, QList<CanvasStroke> *strokes, Q
     }
     const QJsonArray itemArray = root.value(QLatin1String("items")).toArray();
     for (const QJsonValue &value : itemArray) {
-        items->append(readItem(value.toObject()));
+        items->append(readItem(value.toObject(), QString()));
     }
     return !strokes->isEmpty() || !items->isEmpty();
 }
@@ -683,7 +1130,7 @@ static QRectF rectOf(const QList<CanvasStroke> &strokes, const QList<CanvasItem>
         rect = rect.united(stroke.bounds);
     }
     for (const CanvasItem &item : items) {
-        rect = rect.united(item.rect);
+        rect = rect.united(item.bounds());
     }
     return rect;
 }
@@ -735,20 +1182,26 @@ bool CanvasDocument::pasteElements(const QByteArray &data, QPointF centre, QList
     return true;
 }
 
-QFont CanvasDocument::layoutFont()
+QString CanvasDocument::bullet()
+{
+    return QStringLiteral("\u2022 ");
+}
+
+QFont CanvasDocument::layoutFont(bool bold)
 {
     QFont font;
+    font.setBold(bold);
     font.setPixelSize(LayoutPixels);
     font.setHintingPreference(QFont::PreferNoHinting);
     return font;
 }
 
-double CanvasDocument::textHeight(const QString &text, double fontSize, double width)
+double CanvasDocument::textHeight(const QString &text, double fontSize, double width, bool bold)
 {
-    return layoutText(text, fontSize, width, nullptr, QPointF());
+    return layoutText(text, fontSize, width, bold, nullptr, QPointF());
 }
 
-void CanvasDocument::addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect)
+CanvasItem CanvasDocument::makeText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold)
 {
     CanvasItem item;
     item.id = newId();
@@ -756,21 +1209,55 @@ void CanvasDocument::addText(const QString &text, double fontSize, const QColor 
     item.text = text;
     item.fontSize = fontSize;
     item.color = color;
-    item.rect = QRectF(rect.topLeft(), QSizeF(rect.width(), textHeight(text, fontSize, rect.width())));
-    appendItem(item);
+    item.bold = bold;
+    item.rect = QRectF(rect.topLeft(), QSizeF(rect.width(), textHeight(text, fontSize, rect.width(), bold)));
+    return item;
 }
 
-void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color)
+CanvasItem CanvasDocument::changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold) const
 {
     CanvasItem item = m_items.at(index);
-    if (item.text == text && qFuzzyCompare(item.fontSize, fontSize) && item.color == color) {
-        return;
+    if (item.text != text || !qFuzzyCompare(item.fontSize, fontSize) || item.color != color || item.bold != bold) {
+        item.text = text;
+        item.fontSize = fontSize;
+        item.color = color;
+        item.bold = bold;
+        item.edited = true;
+        resizeText(item, item.rect.width());
     }
-    item.text = text;
-    item.fontSize = fontSize;
-    item.color = color;
-    item.rect.setHeight(textHeight(text, fontSize, item.rect.width()));
-    replaceElements({}, {}, {index}, {item});
+    return item;
+}
+
+void CanvasDocument::addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold)
+{
+    appendItem(makeText(text, fontSize, color, rect, bold));
+}
+
+void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color, bool bold)
+{
+    const CanvasItem &old = m_items.at(index);
+    if (old.text != text || !qFuzzyCompare(old.fontSize, fontSize) || old.color != color || old.bold != bold) {
+        replaceElements({}, {}, {index}, {changedText(index, text, fontSize, color, bold)});
+    }
+}
+
+void CanvasDocument::setBold(const QList<int> &items, bool bold)
+{
+    QList<int> texts;
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        CanvasItem item = m_items.at(index);
+        if (item.type == CanvasItem::Type::Text && item.bold != bold) {
+            item.bold = bold;
+            resizeText(item, item.rect.width());
+            item.edited = true;
+            texts.append(index);
+            newItems.append(item);
+        }
+    }
+    if (!texts.isEmpty()) {
+        replaceElements({}, {}, texts, newItems);
+    }
 }
 
 void CanvasDocument::setTextWidth(int index, double width)
@@ -780,7 +1267,8 @@ void CanvasDocument::setTextWidth(int index, double width)
     if (qFuzzyCompare(item.rect.width(), width)) {
         return;
     }
-    item.rect.setSize(QSizeF(width, textHeight(item.text, item.fontSize, width)));
+    resizeText(item, width);
+    item.edited = true;
     replaceElements({}, {}, {index}, {item});
 }
 
@@ -813,7 +1301,7 @@ bool CanvasDocument::elementAt(QPointF pos, double tolerance, int *stroke, int *
         }
     }
     for (int i = int(m_items.size()) - 1; i >= 0; --i) {
-        if (m_items.at(i).rect.contains(pos)) {
+        if (m_items.at(i).contains(pos)) {
             *item = i;
             return true;
         }
@@ -828,7 +1316,7 @@ QRectF CanvasDocument::boundsOf(const QList<int> &strokes, const QList<int> &ite
         rect = rect.united(m_strokes.at(index).bounds);
     }
     for (const int index : items) {
-        rect = rect.united(m_items.at(index).rect);
+        rect = rect.united(m_items.at(index).bounds());
     }
     return rect;
 }
@@ -898,6 +1386,7 @@ QRectF CanvasDocument::erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b,
                 piece.id = newId();
             }
             piece.samples = pieces.at(i);
+            piece.edited = true;
             updateLanes(piece);
             changed = changed.united(piece.bounds);
             result.append(piece);
@@ -929,7 +1418,7 @@ QRectF CanvasDocument::contentRect() const
         rect = rect.united(stroke.bounds);
     }
     for (const CanvasItem &item : m_items) {
-        rect = rect.united(item.rect);
+        rect = rect.united(item.bounds());
     }
     return rect;
 }
@@ -1036,10 +1525,19 @@ void CanvasDocument::paintBackground(QPainter &painter, const QRectF &area) cons
 
 void CanvasDocument::paintItem(QPainter &painter, const CanvasItem &item, const QRectF &rect, double pixelsPerPoint) const
 {
+    if (item.angle != 0) {
+        CanvasItem straight = item;
+        straight.angle = 0;
+        painter.save();
+        painter.setTransform(turnAround(rect.center(), item.angle), true);
+        paintItem(painter, straight, rect, pixelsPerPoint);
+        painter.restore();
+        return;
+    }
     if (item.type == CanvasItem::Type::Text) {
         painter.save();
         painter.setPen(onPaper(item.color));
-        layoutText(item.text, item.fontSize, rect.width(), &painter, rect.topLeft());
+        layoutText(item.text, item.fontSize, rect.width(), item.bold, &painter, rect.topLeft());
         painter.restore();
         return;
     }
@@ -1058,14 +1556,6 @@ void CanvasDocument::paintItem(QPainter &painter, const CanvasItem &item, const 
     const QString label = item.type == CanvasItem::Type::Pdf ? item.path : i18n("Unreadable item");
     painter.drawText(rect, Qt::AlignCenter | Qt::TextWrapAnywhere, label);
     painter.restore();
-}
-
-QString CanvasDocument::resolvedPath(const QString &path) const
-{
-    if (QFileInfo(path).isAbsolute() || m_path.isEmpty()) {
-        return path;
-    }
-    return QFileInfo(m_path).absoluteDir().absoluteFilePath(path);
 }
 
 #ifdef OKULARINK_HAVE_POPPLER
@@ -1111,12 +1601,12 @@ QImage CanvasDocument::pdfImage(const CanvasItem &item, double pixelsPerPoint) c
 #ifdef OKULARINK_HAVE_POPPLER
     // resolution in steps, so zooming does not render the page again and again
     const int step = std::clamp(static_cast<int>(std::ceil(pixelsPerPoint * 2.0)), 1, 9);
-    const QString key = QString::number(step) + QLatin1Char(':') + QString::number(item.page) + QLatin1Char(':') + QString::number(qRound(item.rect.width())) + QLatin1Char(':') + item.path;
+    const QString key = QString::number(step) + QLatin1Char(':') + QString::number(item.page) + QLatin1Char(':') + QString::number(qRound(item.rect.width())) + QLatin1Char(':') + item.file;
     if (const QImage *cached = m_pdfCache.object(key)) {
         return *cached;
     }
     QImage image;
-    std::unique_ptr<Poppler::Document> document = Poppler::Document::load(resolvedPath(item.path));
+    std::unique_ptr<Poppler::Document> document = Poppler::Document::load(item.file);
     if (document) {
         document->setRenderHint(Poppler::Document::Antialiasing);
         document->setRenderHint(Poppler::Document::TextAntialiasing);

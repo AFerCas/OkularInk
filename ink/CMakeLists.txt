@@ -5,7 +5,7 @@ set_target_properties(okularinkbrush PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(okularinkbrush PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(okularinkbrush PUBLIC Qt6::Core Qt6::Gui)
 
-add_library(okularinkcanvas STATIC canvasdocument.cpp canvasview.cpp canvaspart.cpp)
+add_library(okularinkcanvas STATIC canvasdocument.cpp canvasview.cpp canvaspart.cpp notedraft.cpp toolbararrow.cpp)
 target_include_directories(okularinkcanvas PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
 target_link_libraries(okularinkcanvas PUBLIC okularinkbrush Qt6::Widgets KF6::I18n KF6::Parts KF6::XmlGui KF6::WidgetsAddons)
 if (Poppler_Qt6_FOUND)

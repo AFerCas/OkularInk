@@ -34,6 +34,7 @@ struct Brush {
     QColor color = QColor(0x1a, 0x2a, 0x6c);
     double size = 1.4; ///< nominal width in points
     double opacity = 1.0;
+    double nibTurn = 0; ///< degrees clockwise the stroke was turned after writing, so that thick and thin turn with it
 };
 
 struct Sample {
