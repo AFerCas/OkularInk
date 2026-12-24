@@ -574,6 +574,19 @@ void MainShellTest::testNoteTabs()
     shell->queryClose(); // "close 4 tabs?" - no
     QVERIFY(file.open(QIODevice::ReadOnly));
     QVERIFY(file.readAll().contains("saved"));
+    file.close();
+
+    // a tab that is not in front shows that it cannot be saved
+    QVERIFY(QFile::rename(note, note + QStringLiteral(".moved")));
+    shell->setActiveTab(1);
+    QTest::mouseClick(paper, Qt::LeftButton, {}, QPoint(100, 300));
+    editor = paper->findChild<QTextEdit *>();
+    QVERIFY(editor);
+    QTest::keyClicks(editor, QStringLiteral("more"));
+    const QString before = shell->m_tabWidget->tabToolTip(1);
+    shell->setActiveTab(0);
+    QTRY_VERIFY(shell->m_tabWidget->tabToolTip(1) != before);
+    QVERIFY(!QFile::exists(note));
 }
 
 void MainShellTest::testSessionRestore_data()
