@@ -343,12 +343,12 @@ void CanvasPart::slotPaste()
 
 void CanvasPart::slotZoomIn()
 {
-    m_view->zoomBy(1.25);
+    m_view->zoomBy(1.1);
 }
 
 void CanvasPart::slotZoomOut()
 {
-    m_view->zoomBy(0.8);
+    m_view->zoomBy(1 / 1.1);
 }
 
 void CanvasPart::slotActualSize()

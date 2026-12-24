@@ -28,6 +28,11 @@ namespace
 {
 constexpr double EraserPixels = 8.0;
 constexpr double HandlePixels = 14.0;
+constexpr double ActualSize = 96.0 / 72.0;
+constexpr double MinScale = 0.1 * ActualSize; // 10 %, further out writing is only dust
+constexpr double MaxScale = 20.0;
+constexpr double WheelZoom = 1.00065; // per 1/8 degree: 8 % for one notch of a mouse wheel
+constexpr double PinchZoom = 0.6; // below 1 the paper zooms less than the fingers spread
 }
 
 CanvasView::CanvasView(CanvasDocument *document, QWidget *parent)
@@ -84,7 +89,7 @@ void CanvasView::updateCursor(bool eraserEnd)
 
 void CanvasView::zoomAt(QPointF pos, double factor)
 {
-    const double scale = std::clamp(m_scale * factor, 0.05, 20.0);
+    const double scale = std::clamp(m_scale * factor, MinScale, MaxScale);
     m_pan = pos - (pos - m_pan) * (scale / m_scale);
     m_scale = scale;
     updateCursor();
@@ -98,7 +103,7 @@ void CanvasView::zoomBy(double factor)
 
 void CanvasView::resetView()
 {
-    m_scale = 96.0 / 72.0;
+    m_scale = ActualSize;
     const QRectF content = m_document->contentRect();
     m_pan = content.isEmpty() ? QPointF(40, 40) : QPointF(40, 40) - content.topLeft() * m_scale;
     updateCursor();
@@ -603,7 +608,7 @@ void CanvasView::touch(QTouchEvent *event)
     if (fingers.size() == m_touchCount) {
         m_pan += centre - m_touchCentre;
         if (fingers.size() > 1 && spread > 0 && m_touchSpread > 0) {
-            zoomAt(centre, spread / m_touchSpread);
+            zoomAt(centre, std::pow(spread / m_touchSpread, PinchZoom));
         } else {
             invalidate();
         }
@@ -617,7 +622,7 @@ void CanvasView::wheelEvent(QWheelEvent *event)
 {
     event->accept();
     if (event->modifiers() & Qt::ControlModifier) {
-        zoomAt(event->position(), std::pow(1.0015, event->angleDelta().y()));
+        zoomAt(event->position(), std::pow(WheelZoom, std::clamp(event->angleDelta().y(), -240, 240)));
         return;
     }
     QPointF delta = event->pixelDelta().isNull() ? QPointF(event->angleDelta()) / 2.0 : QPointF(event->pixelDelta());
