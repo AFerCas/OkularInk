@@ -583,6 +583,7 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
     m_dragStart = at;
     m_dragDelta = QPointF();
     m_pressPos = pos;
+    m_tap = true;
 
     if (pan || m_space) {
         m_action = Action::Pan;
@@ -639,6 +640,7 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
 void CanvasView::move(QPointF pos, double pressure)
 {
     const QPointF at = toContent(pos);
+    m_tap = m_tap && QLineF(m_pressPos, pos).length() < TapPixels;
     switch (m_action) {
     case Action::None:
     case Action::Type:
@@ -708,7 +710,7 @@ void CanvasView::release()
     m_action = Action::None;
     m_lifted = QPixmap();
     m_holdTimer.stop();
-    const bool tap = QLineF(m_pressPos, m_last).length() < TapPixels;
+    const bool tap = m_tap;
     const QList<int> strokes = m_selectedStrokes;
     const QList<int> items = m_selectedItems;
     switch (action) {

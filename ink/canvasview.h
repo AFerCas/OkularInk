@@ -184,6 +184,7 @@ private:
     QPolygonF m_lasso; ///< content coordinates
     QPointF m_last; ///< widget coordinates
     QPointF m_pressPos; ///< widget coordinates
+    bool m_tap = false; ///< has stayed where it was pressed; a closed lasso ends there too
     QPointF m_dragStart; ///< content coordinates
     QPointF m_dragDelta;
 

@@ -326,6 +326,7 @@ void CanvasPart::setupActions()
     m_widthAction = new KActionMenu(lineIcon(6), i18n("Width"), this);
     m_widthAction->setPopupMode(QToolButton::InstantPopup);
     m_widthAction->setToolTip(i18n("Width"));
+    m_widthAction->setPriority(QAction::LowPriority);
     ac->addAction(QStringLiteral("canvas_width"), m_widthAction);
     m_widthGroup = new QActionGroup(this);
 
@@ -383,7 +384,7 @@ void CanvasPart::setupActions()
     insert->addAction(ac->action(QStringLiteral("canvas_insert_image")));
     insert->addAction(ac->action(QStringLiteral("canvas_insert_pdf")));
 
-    for (QAction *action : {undo, redo, ac->action(QStringLiteral("file_save"))}) {
+    for (QAction *action : {undo, redo}) {
         action->setPriority(QAction::LowPriority);
     }
 
@@ -429,6 +430,9 @@ void CanvasPart::setupActions()
   </Menu>
  </MenuBar>
  <ToolBar name="mainToolBar"><text>Main Toolbar</text>
+  <Action name="edit_undo"/>
+  <Action name="edit_redo"/>
+  <Separator/>
   <Action name="canvas_ballpoint"/>
   <Action name="canvas_fountain"/>
   <Action name="canvas_pencil"/>
@@ -449,14 +453,9 @@ void CanvasPart::setupActions()
   <Action name="canvas_color"/>
   <Action name="canvas_width"/>
   <Separator/>
+  <Action name="canvas_zoom"/>
   <Action name="canvas_background"/>
   <Action name="canvas_insert"/>
-  <Separator/>
-  <Action name="edit_undo"/>
-  <Action name="edit_redo"/>
-  <Action name="file_save"/>
-  <Separator/>
-  <Action name="canvas_zoom"/>
  </ToolBar>
 </gui>
 )"));
