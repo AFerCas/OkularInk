@@ -56,6 +56,7 @@
 
 // local includes
 #include "../interfaces/viewerinterface.h"
+#include "canvaspartfactory.h" // OkularInk
 #include "kdocumentviewer.h"
 #include "shellutils.h"
 
@@ -79,6 +80,12 @@ static inline QString RecentFilesGroupKey()
 static inline QString GeneralGroupKey()
 {
     return QStringLiteral("General");
+}
+
+// OkularInk: KDE sees notes as plain JSON, so the file name decides
+static bool isNoteUrl(const QUrl &url)
+{
+    return url.fileName().endsWith(QLatin1String(".okink.json"), Qt::CaseInsensitive);
 }
 
 class ResizableStackedWidget : public QStackedWidget
@@ -271,25 +278,21 @@ Shell::Shell(const QString &serializedOptions)
         m_tabs.append(TabState(firstPart));
         m_tabWidget->addTab(firstPart->widget(), QString()); // triggers setActiveTab that calls createGUI( part )
 
-        connectPart(firstPart);
+        connectPart(firstPart, false); // OkularInk
 
         readSettings();
 
         m_unique = ShellUtils::unique(serializedOptions);
 #if HAVE_DBUS
         if (m_unique) {
-            m_unique = QDBusConnection::sessionBus().registerService(QStringLiteral("org.kde.okular"));
+            m_unique = QDBusConnection::sessionBus().registerService(QStringLiteral("org.okularink.OkularInk")); // OkularInk
             if (!m_unique) {
-                KMessageBox::information(this, i18n("There is already a unique Okular instance running. This instance won't be the unique one."));
+                KMessageBox::information(this, i18n("There is already a unique OkularInk instance running. This instance won't be the unique one.")); // OkularInk
             }
         } else {
-            // TODO When porting to KF7 Remove
-            // PID is not unique in containers and "-" in the name violates D-Bus naming conventions.
-            // Was left for compatibility with 3rd-party scripts.
-            QString serviceName = QStringLiteral("org.kde.okular-") + QString::number(qApp->applicationPid());
-            QDBusConnection::sessionBus().registerService(serviceName);
-
-            QDBusConnection::sessionBus().registerService(ShellUtils::currentProcessDbusName());
+            // OkularInk: own names, as in okular_main.cpp, so that nothing ever attaches to a normal Okular
+            const QString instance = ShellUtils::currentProcessDbusName().mid(ShellUtils::kPerProcessDbusPrefix.size());
+            QDBusConnection::sessionBus().registerService(QLatin1String("org.okularink.OkularInk.Instance_") + instance);
         }
         if (ShellUtils::noRaise(serializedOptions)) {
             setAttribute(Qt::WA_ShowWithoutActivating);
@@ -381,7 +384,7 @@ Shell::~Shell()
     }
 #if HAVE_DBUS
     if (m_unique) {
-        QDBusConnection::sessionBus().unregisterService(QStringLiteral("org.kde.okular"));
+        QDBusConnection::sessionBus().unregisterService(QStringLiteral("org.okularink.OkularInk")); // OkularInk
     }
 #endif // HAVE_DBUS
 
@@ -398,10 +401,10 @@ bool Shell::openDocument(const QUrl &url, const QString &serializedOptions)
 
     hideWelcomeScreen();
 
-    KParts::ReadWritePart *const part = m_tabs[0].part;
+    const int activeTab = m_tabWidget->currentIndex(); // OkularInk
 
     // Return false if we can't open new tabs and the only part is occupied
-    if (!qobject_cast<Okular::ViewerInterface *>(part)->openNewFilesInTabs() && !part->url().isEmpty() && !ShellUtils::unique(serializedOptions)) {
+    if (!opensNewFilesInTabs(activeTab) && !isPlaceholder(activeTab) && !ShellUtils::unique(serializedOptions)) {
         return false;
     }
 
@@ -438,10 +441,10 @@ bool Shell::canOpenDocs(int numDocs, int desktop)
         return false;
     }
 
-    KParts::ReadWritePart *const part = m_tabs[0].part;
-    const bool allowTabs = qobject_cast<Okular::ViewerInterface *>(part)->openNewFilesInTabs();
+    const int activeTab = m_tabWidget->currentIndex(); // OkularInk
+    const bool allowTabs = opensNewFilesInTabs(activeTab);
 
-    if (!allowTabs && (numDocs > 1 || !part->url().isEmpty())) {
+    if (!allowTabs && (numDocs > 1 || !isPlaceholder(activeTab))) {
         return false;
     }
 
@@ -461,38 +464,177 @@ void Shell::openUrl(const QUrl &url, const QString &serializedOptions)
 {
     hideWelcomeScreen();
 
-    const int activeTab = m_tabWidget->currentIndex();
-    KParts::ReadWritePart *const activePart = m_tabs[activeTab].part;
-    if (!activePart->url().isEmpty()) {
+    // OkularInk: never open one note twice
+    const bool isNote = isNoteUrl(url);
+    if (isNote) {
+        const int openTab = findTabIndex(url);
+        if (openTab >= 0) {
+            setActiveTab(openTab);
+            m_recent->addUrl(url);
+            saveRecents();
+            return;
+        }
+    }
+
+    int activeTab = m_tabWidget->currentIndex();
+    if (!isPlaceholder(activeTab)) {
+        KParts::ReadWritePart *const activePart = m_tabs[activeTab].part;
         if (m_unique) {
-            applyOptionsToPart(activePart, serializedOptions);
-            activePart->openUrl(url);
+            if (m_tabs[activeTab].isNote == isNote) {
+                applyOptionsToPart(activePart, serializedOptions);
+                activePart->openUrl(url);
+                return;
+            }
+            if (!activePart->closeUrl()) {
+                return;
+            }
+            // the tab is empty now and gets the other kind of part below
         } else {
-            if (qobject_cast<Okular::ViewerInterface *>(activePart)->openNewFilesInTabs()) {
+            if (opensNewFilesInTabs(activeTab)) {
                 openNewTab(url, serializedOptions);
             } else {
                 Shell *newShell = new Shell(serializedOptions);
                 newShell->show();
                 newShell->openUrl(url, serializedOptions);
             }
-        }
-    } else {
-        m_tabWidget->setTabText(activeTab, url.fileName());
-        m_tabWidget->setTabToolTip(activeTab, url.fileName());
-
-        applyOptionsToPart(activePart, serializedOptions);
-        bool openOk = activePart->openUrl(url);
-        const bool isstdin = url.fileName() == QLatin1String("-") || url.scheme() == QLatin1String("fd");
-        if (!isstdin) {
-            if (openOk) {
-                m_recent->addUrl(url);
-                saveRecents();
-            } else {
-                m_recent->removeUrl(url);
-                closeTab(activeTab);
-            }
+            return;
         }
     }
+
+    if (m_tabs[activeTab].isNote != isNote) {
+        activeTab = replaceTabPart(activeTab, isNote);
+    }
+    KParts::ReadWritePart *const part = m_tabs[activeTab].part;
+
+    m_tabWidget->setTabText(activeTab, url.fileName());
+    m_tabWidget->setTabToolTip(activeTab, url.fileName());
+
+    applyOptionsToPart(part, serializedOptions);
+    bool openOk = part->openUrl(url);
+    const bool isstdin = url.fileName() == QLatin1String("-") || url.scheme() == QLatin1String("fd");
+    if (!isstdin) {
+        if (openOk) {
+            m_recent->addUrl(url);
+            saveRecents();
+        } else {
+            m_recent->removeUrl(url);
+            closeTab(activeTab);
+        }
+    }
+}
+
+// OkularInk
+void Shell::newNote()
+{
+    const bool wasWelcome = m_centralStackedWidget->currentWidget() == m_welcomeScreen;
+    hideWelcomeScreen();
+
+    int tab = m_tabWidget->currentIndex();
+    if (isPlaceholder(tab) && (wasWelcome || !m_tabs[tab].isNote)) {
+        tab = replaceTabPart(tab, true);
+    } else if (opensNewFilesInTabs(tab)) {
+        tab = appendTab(true, i18n("New Note"));
+        setActiveTab(tab);
+    } else {
+        Shell *newShell = new Shell();
+        newShell->show();
+        newShell->newNote();
+        return;
+    }
+    m_tabWidget->setTabText(tab, i18n("New Note"));
+    m_tabs[tab].part->widget()->setFocus();
+}
+
+// An empty tab whose part may be reused or thrown away
+bool Shell::isPlaceholder(int tab) const
+{
+    const KParts::ReadWritePart *const part = m_tabs[tab].part;
+    return part->url().isEmpty() && !part->isModified();
+}
+
+bool Shell::opensNewFilesInTabs(int tab) const
+{
+    return qobject_cast<Okular::ViewerInterface *>(m_tabs[tab].part)->openNewFilesInTabs();
+}
+
+int Shell::appendTab(bool isNote, const QString &title)
+{
+    TabState state(isNote ? createCanvasPart(this) : m_partFactory->create<KParts::ReadWritePart>(this));
+    state.isNote = isNote;
+    state.closeEnabled = isNote; // the Okular part reports this itself
+    const int index = m_tabs.size();
+    m_tabs.append(state);
+    connectPart(state.part, isNote);
+    m_tabWidget->addTab(state.part->widget(), title);
+    if (isNote) {
+        m_tabWidget->setTabIcon(index, QIcon::fromTheme(QStringLiteral("okularink-fountain"), QIcon::fromTheme(QStringLiteral("draw-freehand"))));
+    }
+    updateTabBar();
+    return index;
+}
+
+// Gives an empty tab the other kind of part; returns where the tab is afterwards
+int Shell::replaceTabPart(int tab, bool isNote)
+{
+    const int added = appendTab(isNote, QString());
+    setActiveTab(added); // before the old part and its actions go away
+    removeTab(tab);
+    const int index = added - 1;
+    setActiveTab(index);
+    return index;
+}
+
+void Shell::removeTab(int tab)
+{
+    KParts::ReadWritePart *const part = m_tabs[tab].part;
+    if (part->factory()) {
+        part->factory()->removeClient(part);
+    }
+    part->disconnect(this);
+
+    Okular::ViewerInterface *iPart = qobject_cast<Okular::ViewerInterface *>(part);
+    Q_ASSERT(iPart);
+    QWidget *sideContainer = iPart->getSideContainer();
+    m_sidebar->removeWidget(sideContainer);
+    connect(part, &QObject::destroyed, sideContainer, &QObject::deleteLater);
+
+    part->deleteLater();
+    m_tabs.removeAt(tab);
+    m_tabWidget->removeTab(tab);
+    updateTabBar();
+}
+
+// Tabs are hidden when there's only one
+void Shell::updateTabBar()
+{
+    const bool several = m_tabs.size() > 1;
+    m_tabWidget->tabBar()->setVisible(several);
+    m_nextTabAction->setEnabled(several);
+    m_prevTabAction->setEnabled(several);
+}
+
+// The formats of the Okular part, even if all tabs are notes
+QStringList Shell::documentMimeTypes()
+{
+    if (!m_fileformatsscanned) {
+        KParts::ReadWritePart *temporary = nullptr;
+        const KDocumentViewer *viewer = nullptr;
+        for (const TabState &tab : std::as_const(m_tabs)) {
+            if (!tab.isNote) {
+                viewer = qobject_cast<KDocumentViewer *>(tab.part);
+                break;
+            }
+        }
+        if (!viewer) {
+            temporary = m_partFactory->create<KParts::ReadWritePart>(this);
+            viewer = qobject_cast<KDocumentViewer *>(temporary);
+        }
+        Q_ASSERT(viewer);
+        m_fileformats = viewer->supportedMimeTypes();
+        m_fileformatsscanned = true;
+        delete temporary;
+    }
+    return m_fileformats;
 }
 
 void Shell::closeUrl()
@@ -561,6 +703,10 @@ void Shell::saveRecents()
 void Shell::setupActions()
 {
     KStandardAction::open(this, SLOT(fileOpen()), actionCollection());
+    // OkularInk: Ctrl+N
+    QAction *newNoteAction = KStandardAction::openNew(this, SLOT(newNote()), actionCollection());
+    newNoteAction->setText(i18n("New &Handwritten Note"));
+    connect(m_welcomeScreen, &WelcomeScreen::newNoteClicked, this, &Shell::newNote);
     m_recent = KStandardAction::openRecent(this, SLOT(openUrl(QUrl)), actionCollection());
     m_recent->setToolBarMode(KRecentFilesAction::MenuMode);
     connect(m_recent, &QAction::triggered, this, &Shell::showOpenRecentMenu);
@@ -648,7 +794,10 @@ void Shell::readProperties(const KConfigGroup &group)
     int desiredTab = group.readEntry<int>(SESSION_TAB_KEY, 0);
 
     while (!urls.isEmpty()) {
-        openUrl(QUrl(urls.takeFirst()));
+        const QString url = urls.takeFirst();
+        if (!url.isEmpty()) { // OkularInk: unsaved notes and empty tabs
+            openUrl(QUrl(url));
+        }
     }
 
     if (desiredTab < m_tabs.size()) {
@@ -662,14 +811,7 @@ void Shell::fileOpen()
     // the Open shortcut is pressed (usually CTRL+O) or the Open toolbar
     // button is clicked
     const int activeTab = m_tabWidget->currentIndex();
-    if (!m_fileformatsscanned) {
-        const KDocumentViewer *const doc = qobject_cast<KDocumentViewer *>(m_tabs[activeTab].part);
-        Q_ASSERT(doc);
-
-        m_fileformats = doc->supportedMimeTypes();
-
-        m_fileformatsscanned = true;
-    }
+    const QStringList formats = documentMimeTypes(); // OkularInk
 
     QUrl startDir;
     const KParts::ReadWritePart *const curPart = m_tabs[activeTab].part;
@@ -695,16 +837,17 @@ void Shell::fileOpen()
     const bool useMimeTypeFilters = qgetenv("XDG_CURRENT_DESKTOP").toLower() == "kde";
     if (useMimeTypeFilters) {
         QStringList mimetypes;
-        for (const QString &mimeName : std::as_const(m_fileformats)) {
+        for (const QString &mimeName : formats) {
             QMimeType mimeType = mimeDatabase.mimeTypeForName(mimeName);
             mimetypes << mimeType.name();
         }
+        mimetypes << QStringLiteral("application/json"); // OkularInk: notes
         mimetypes.prepend(QStringLiteral("application/octet-stream"));
         dlg->setMimeTypeFilters(mimetypes);
     } else {
         QSet<QString> globPatterns;
         QMap<QString, QStringList> namedGlobs;
-        for (const QString &mimeName : std::as_const(m_fileformats)) {
+        for (const QString &mimeName : formats) {
             QMimeType mimeType = mimeDatabase.mimeTypeForName(mimeName);
             const QStringList globs(mimeType.globPatterns());
             if (globs.isEmpty()) {
@@ -719,6 +862,10 @@ void Shell::fileOpen()
         for (auto it = namedGlobs.cbegin(); it != namedGlobs.cend(); ++it) {
             namePatterns.append(it.key() + QLatin1String(" (") + it.value().join(QLatin1Char(' ')) + QLatin1Char(')'));
         }
+
+        // OkularInk: notes
+        globPatterns.insert(QStringLiteral("*.okink.json"));
+        namePatterns.append(i18n("OkularInk notes (*.okink.json)"));
 
         const QStringList allGlobPatterns = globPatterns.values();
         namePatterns.prepend(i18n("All files (*)"));
@@ -772,6 +919,9 @@ void Shell::setCaption(const QString &caption)
     if (activeTab != -1) {
         KParts::ReadWritePart *const activePart = m_tabs[activeTab].part;
         QString tabCaption = activePart->url().fileName();
+        if (tabCaption.isEmpty() && m_tabs[activeTab].isNote) { // OkularInk
+            tabCaption = i18n("New Note");
+        }
         if (activePart->isModified()) {
             modified = true;
             if (!tabCaption.isEmpty()) {
@@ -924,27 +1074,10 @@ void Shell::closeTab(int tab)
     QUrl url = part->url();
     bool closeSuccess = part->closeUrl();
     if (closeSuccess && m_tabs.count() > 1) {
-        if (part->factory()) {
-            part->factory()->removeClient(part);
-        }
-        part->disconnect(this);
-
-        Okular::ViewerInterface *iPart = qobject_cast<Okular::ViewerInterface *>(m_tabs[tab].part);
-        Q_ASSERT(iPart);
-        QWidget *sideContainer = iPart->getSideContainer();
-        m_sidebar->removeWidget(sideContainer);
-        connect(part, &QObject::destroyed, sideContainer, &QObject::deleteLater);
-
-        part->deleteLater();
-        m_tabs.removeAt(tab);
-        m_tabWidget->removeTab(tab);
-        m_undoCloseTab->setEnabled(true);
-        m_closedTabUrls.append(url);
-
-        if (m_tabWidget->count() == 1) {
-            m_tabWidget->tabBar()->hide();
-            m_nextTabAction->setEnabled(false);
-            m_prevTabAction->setEnabled(false);
+        removeTab(tab); // OkularInk
+        if (!url.isEmpty()) {
+            m_undoCloseTab->setEnabled(true);
+            m_closedTabUrls.append(url);
         }
     } else if (closeSuccess && m_tabs.count() == 1) {
         // Show welcome screen when the last tab is closed.
@@ -960,7 +1093,7 @@ void Shell::openNewTab(const QUrl &url, const QString &serializedOptions)
 
     hideWelcomeScreen();
 
-    bool activateTabIfAlreadyOpen;
+    bool activateTabIfAlreadyOpen = false;
     QMetaObject::invokeMethod(activePart, "activateTabIfAlreadyOpenFile", Q_RETURN_ARG(bool, activateTabIfAlreadyOpen));
 
     if (activateTabIfAlreadyOpen) {
@@ -974,27 +1107,14 @@ void Shell::openNewTab(const QUrl &url, const QString &serializedOptions)
         }
     }
 
-    // Tabs are hidden when there's only one, so show it
-    if (m_tabs.size() == 1) {
-        m_tabWidget->tabBar()->show();
-        m_nextTabAction->setEnabled(true);
-        m_prevTabAction->setEnabled(true);
-    }
-
-    const int newIndex = m_tabs.size();
-
-    // Make new part
-    m_tabs.append(TabState(m_partFactory->create<KParts::ReadWritePart>(this)));
-    connectPart(m_tabs[newIndex].part);
-
-    // Update GUI
-    KParts::ReadWritePart *const part = m_tabs[newIndex].part;
-    m_tabWidget->addTab(part->widget(), url.fileName());
+    // OkularInk: either kind of part
+    const int newIndex = appendTab(isNoteUrl(url), url.fileName());
     m_tabWidget->setTabToolTip(newIndex, url.fileName());
 
+    KParts::ReadWritePart *const part = m_tabs[newIndex].part;
     applyOptionsToPart(part, serializedOptions);
 
-    setActiveTab(m_tabs.size() - 1);
+    setActiveTab(newIndex);
 
     if (part->openUrl(url)) {
         m_recent->addUrl(url);
@@ -1008,6 +1128,9 @@ void Shell::openNewTab(const QUrl &url, const QString &serializedOptions)
 
 void Shell::applyOptionsToPart(QObject *part, const QString &serializedOptions)
 {
+    if (part->inherits("CanvasPart")) { // OkularInk: no presentation, printing or search in notes
+        return;
+    }
     KDocumentViewer *const doc = qobject_cast<KDocumentViewer *>(part);
     const QString find = ShellUtils::find(serializedOptions);
     if (ShellUtils::startInPresentation(serializedOptions)) {
@@ -1024,9 +1147,15 @@ void Shell::applyOptionsToPart(QObject *part, const QString &serializedOptions)
     }
 }
 
-void Shell::connectPart(const KParts::ReadWritePart *part)
+void Shell::connectPart(const KParts::ReadWritePart *part, bool isNote)
 {
     // NOLINTBEGIN(clazy-old-style-connect);
+    // OkularInk: a note canvas has only these two
+    if (isNote) {
+        connect(part, SIGNAL(enableCloseAction(bool)), this, SLOT(setCloseEnabled(bool)));
+        connect(part, SIGNAL(urlsDropped(QList<QUrl>)), this, SLOT(handleDroppedUrls(QList<QUrl>)));
+        return;
+    }
     // We're abusing the fact we know the part is our part here
     connect(this, SIGNAL(moveSplitter(int)), part, SLOT(moveSplitter(int)));
     connect(part, SIGNAL(enablePrintAction(bool)), this, SLOT(setPrintEnabled(bool)));

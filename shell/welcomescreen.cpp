@@ -114,6 +114,7 @@ WelcomeScreen::WelcomeScreen(QWidget *parent)
     setupUi(this);
 
     connect(openButton, &QPushButton::clicked, this, &WelcomeScreen::openClicked);
+    connect(newNoteButton, &QPushButton::clicked, this, &WelcomeScreen::newNoteClicked); // OkularInk
     connect(closeButton, &QPushButton::clicked, this, &WelcomeScreen::closeClicked);
 
     recentsListView->setContextMenuPolicy(Qt::DefaultContextMenu);
@@ -152,7 +153,8 @@ WelcomeScreen::~WelcomeScreen()
 void WelcomeScreen::showEvent(QShowEvent *e)
 {
     if (appIcon->pixmap(Qt::ReturnByValue).isNull()) {
-        appIcon->setPixmap(QIcon::fromTheme(QStringLiteral("okular")).pixmap(KIconLoader::SizeEnormous));
+        // OkularInk: embedded by icons/okularink.qrc
+        appIcon->setPixmap(QIcon(QStringLiteral(":/okularink/256-apps-okularink.png")).pixmap(KIconLoader::SizeEnormous));
     }
 
     QWidget::showEvent(e);

@@ -188,7 +188,8 @@
  </group>
  <group name="General" >
   <entry key="ShellOpenFileInTabs" type="Bool" >
-   <default>false</default>
+   <!-- OkularInk: notes and documents share one window -->
+   <default>true</default>
   </entry>
   <entry key="SwitchToTabIfOpen" type="Bool">
     <default>true</default>

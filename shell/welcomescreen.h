@@ -29,6 +29,7 @@ public:
 
 Q_SIGNALS:
     void openClicked();
+    void newNoteClicked(); // OkularInk
     void closeClicked();
     void recentItemClicked(QUrl const &url);
     void forgetAllRecents();

@@ -136,7 +136,7 @@ ecm_add_test(check_distinguished_name_parser.cpp
 if(BUILD_DESKTOP)
     ecm_add_test(mainshelltest.cpp ../shell/okular_main.cpp ../shell/shellutils.cpp ../shell/shell.cpp ../shell/welcomescreen.cpp ../gui/recentitemsmodel.cpp closedialoghelper.cpp
         TEST_NAME "mainshelltest"
-        LINK_LIBRARIES Qt6::Test okularpart okularcore
+        LINK_LIBRARIES Qt6::Test okularpart okularcore okularinkcanvas # OkularInk
     )
     target_compile_definitions(mainshelltest PRIVATE OKULAR_BINARY="$<TARGET_FILE:okular>")
 
@@ -148,7 +148,7 @@ endif()
 if(BUILD_DESKTOP)
     ecm_add_test(annotationtoolbartest.cpp ../shell/okular_main.cpp ../shell/shellutils.cpp ../shell/shell.cpp ../shell/welcomescreen.cpp ../gui/recentitemsmodel.cpp closedialoghelper.cpp ../shell/welcomescreen.ui
         TEST_NAME "annotationtoolbartest"
-        LINK_LIBRARIES Qt6::Test okularpart
+        LINK_LIBRARIES Qt6::Test okularpart okularinkcanvas # OkularInk
     )
 
     if (HAVE_X11)

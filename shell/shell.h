@@ -104,6 +104,7 @@ protected:
 
 private Q_SLOTS:
     void fileOpen();
+    void newNote(); // OkularInk
 
     void slotUpdateFullScreen();
     void slotShowMenubar();
@@ -156,7 +157,15 @@ private:
     void setupActions();
     void openNewTab(const QUrl &url, const QString &serializedOptions);
     void applyOptionsToPart(QObject *part, const QString &serializedOptions);
-    void connectPart(const KParts::ReadWritePart *part);
+    void connectPart(const KParts::ReadWritePart *part, bool isNote);
+    // OkularInk: tabs hold either the Okular part or a note canvas
+    int appendTab(bool isNote, const QString &title);
+    int replaceTabPart(int tab, bool isNote);
+    void removeTab(int tab);
+    void updateTabBar();
+    bool isPlaceholder(int tab) const;
+    bool opensNewFilesInTabs(int tab) const;
+    QStringList documentMimeTypes();
     int findTabIndex(QObject *sender) const;
     int findTabIndex(const QUrl &url) const;
     void readRecentFilesSettings();
@@ -189,6 +198,7 @@ private:
         {
         }
         KParts::ReadWritePart *part;
+        bool isNote = false; // OkularInk
         bool printEnabled;
         bool closeEnabled;
     };

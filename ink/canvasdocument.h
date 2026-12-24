@@ -1,0 +1,140 @@
+/*
+    SPDX-FileCopyrightText: 2026 OkularInk contributors
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+#ifndef OKULARINK_CANVASDOCUMENT_H
+#define OKULARINK_CANVASDOCUMENT_H
+
+#include "inkbrush.h"
+
+#include <QByteArray>
+#include <QCache>
+#include <QImage>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QRectF>
+#include <QString>
+
+#include <functional>
+
+class QPainter;
+class QUndoStack;
+
+struct CanvasStroke {
+    QString id;
+    QString toolName; ///< as read, so unknown tools survive a save
+    Ink::Brush brush;
+    QList<Ink::Sample> samples;
+    Ink::Lanes lanes;
+    QRectF bounds;
+};
+
+struct CanvasItem {
+    enum class Type { Image, Pdf, Unknown };
+    QString id;
+    Type type = Type::Unknown;
+    QRectF rect;
+    QString path; ///< PDF items
+    int page = 0; ///< PDF items, 0-based
+    QString data; ///< image items: data URL as stored
+    QImage image; ///< image items: decoded
+    QJsonObject raw; ///< unknown items are written back unchanged
+};
+
+/** Model of one *.okink.json note. All coordinates are in points, y down. Every change goes through the undo stack. */
+class CanvasDocument : public QObject
+{
+    Q_OBJECT
+public:
+    enum class SaveResult { Ok, Conflict, Error };
+
+    static constexpr double ExportMargin = 24.0;
+    static constexpr double MaxPageSide = 14400.0;
+
+    explicit CanvasDocument(QObject *parent = nullptr);
+
+    QUndoStack *undoStack() const
+    {
+        return m_undo;
+    }
+    const QList<CanvasStroke> &strokes() const
+    {
+        return m_strokes;
+    }
+    const QList<CanvasItem> &items() const
+    {
+        return m_items;
+    }
+    QString background() const
+    {
+        return m_background;
+    }
+    QString title() const
+    {
+        return m_title;
+    }
+    bool isEmpty() const
+    {
+        return m_strokes.isEmpty() && m_items.isEmpty();
+    }
+
+    /** Back to an empty, unsaved note. */
+    void clear();
+    /** On failure the document is left unchanged. */
+    bool load(const QString &path, QString *error);
+    /**
+     * Atomic write. Without @p overwrite, returns Conflict (and writes nothing) if the file changed on disk
+     * since it was loaded or saved, or if @p path is another file that already exists.
+     */
+    SaveResult save(const QString &path, bool overwrite, QString *error);
+
+    void addStroke(const Ink::Brush &brush, const QList<Ink::Sample> &samples);
+    void addImage(const QImage &image, const QRectF &rect);
+    void addPdfPage(const QString &path, int page, const QRectF &rect);
+    /** Indices must be valid and unique. One undo step. */
+    void removeElements(QList<int> strokes, QList<int> items);
+    void moveElements(const QList<int> &strokes, const QList<int> &items, QPointF delta);
+    void setItemRect(int index, const QRectF &rect);
+    void setBackground(const QString &background);
+
+    /** Indices of strokes within @p radius of the segment a-b. */
+    QList<int> strokesHit(QPointF a, QPointF b, double radius) const;
+
+    QRectF contentRect() const;
+    /** Size in points of the exported page. */
+    QSizeF exportPageSize() const;
+    bool exportPdf(const QString &path, QString *error) const;
+
+    void paintBackground(QPainter &painter, const QRectF &area) const;
+    /** @p pixelsPerPoint decides the resolution PDF pages are rendered at. */
+    void paintItem(QPainter &painter, const CanvasItem &item, const QRectF &rect, double pixelsPerPoint) const;
+
+    /** 0 if the file cannot be read or this build has no PDF support. */
+    static int pdfPageCount(const QString &path);
+    static QSizeF pdfPageSize(const QString &path, int page);
+
+Q_SIGNALS:
+    /** Anything but a stroke added on top. */
+    void changed();
+    /** The last stroke is new; views can paint it over what they have. */
+    void strokeAppended();
+
+private:
+    void push(const std::function<void()> &redo, const std::function<void()> &undo);
+    QRectF exportRect() const;
+    QImage pdfImage(const CanvasItem &item, double pixelsPerPoint) const;
+    QString resolvedPath(const QString &path) const;
+    QByteArray toJson() const;
+
+    QList<CanvasStroke> m_strokes;
+    QList<CanvasItem> m_items;
+    QString m_title;
+    QString m_background;
+    QString m_path; ///< absolute path of the file last loaded or saved
+    QByteArray m_diskHash; ///< its content at that moment
+    QUndoStack *m_undo;
+    mutable QCache<QString, QImage> m_pdfCache; ///< cost in KiB
+};
+
+#endif
