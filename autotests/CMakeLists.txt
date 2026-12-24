@@ -180,3 +180,9 @@ ecm_add_test(toggleactionmenutest.cpp ../part/toggleactionmenu.cpp
     TEST_NAME "toggleactionmenutest"
     LINK_LIBRARIES Qt6::Test KF6::WidgetsAddons
 )
+
+# OkularInk
+ecm_add_test(inkenginetest.cpp ../part/inkengine.cpp ../part/annotationtools.cpp
+    TEST_NAME "inkenginetest"
+    LINK_LIBRARIES Qt6::Widgets Qt6::Test Qt6::Xml KF6::I18n okularcore okularinkbrush
+)

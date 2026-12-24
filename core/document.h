@@ -584,6 +584,19 @@ public:
     bool canRemovePageAnnotation(const Annotation *annotation) const;
 
     /**
+     * OkularInk: the changes made between these two calls are one undo step.
+     */
+    void beginUndoMacro(const QString &text);
+    void endUndoMacro();
+
+    /**
+     * OkularInk: number of pixmap renders started so far. While an observer is told
+     * about a new pixmap, notifiedRenderSerial() is the number of that render (else 0).
+     */
+    quint64 renderSerial() const;
+    quint64 notifiedRenderSerial() const;
+
+    /**
      * Removes the given @p annotation from the given @p page.
      */
     void removePageAnnotation(int page, Annotation *annotation);

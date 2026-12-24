@@ -14,6 +14,7 @@
 
 #include "annotationtools.h"
 #include "core/annotations.h"
+#include "inkbrush.h" // OkularInk
 #include "pageviewutils.h"
 #include "signaturepartutils.h"
 
@@ -31,6 +32,7 @@ class Document;
 class AnnotatorEngine;
 class AnnotationTools;
 class PageView;
+class InkEngine; // OkularInk
 
 /**
  * @short PageView object devoted to annotation creation/handling.
@@ -58,6 +60,7 @@ class PageViewAnnotator : public QObject
     Q_OBJECT
 public:
     static const int STAMP_TOOL_ID;
+    static const int InkBallpointToolId; // OkularInk: first of the ink tools in tools.xml
 
     PageViewAnnotator(PageView *parent, Okular::Document *storage);
     ~PageViewAnnotator() override;
@@ -75,7 +78,13 @@ public:
 
     // returns the preferred cursor for the current tool. call this only
     // if active() == true
-    QCursor cursor() const;
+    // OkularInk: ink cursors have the true size on @p item
+    QCursor cursor(const PageViewItem *item = nullptr) const;
+
+    // OkularInk: keeps finished strokes on screen until the page pixmap shows them
+    void pageChanged(int pageNumber, int changedFlags);
+    // OkularInk: the PageViewItems are about to be deleted
+    void forgetItems();
 
     QRect routeMouseEvent(QMouseEvent *event, PageViewItem *item);
     QRect routeTabletEvent(QTabletEvent *event, PageViewItem *item, const QPoint localOriginInGlobal);
@@ -162,6 +171,20 @@ private:
     QDomElement currentEngineElement();
     // returns the annotation QDomElement of the the currently active tool
     QDomElement currentAnnotationElement();
+
+    // OkularInk
+    struct PendingStroke {
+        PageViewItem *item;
+        QString name;
+        Ink::Brush brush;
+        Ink::Lanes lanes;
+        quint64 renderSerial; ///< renders started after this one show the stroke
+        Okular::NormalizedRect boundary; ///< to notice that it was moved
+    };
+    InkEngine *inkEngine() const;
+    void updateContentRect(const QRect &rect);
+    void paintPendingStrokes(QPainter *painter, const QRect paintRect) const;
+    QList<PendingStroke> m_pendingStrokes;
 
     // global class pointers
     Okular::Document *m_document;

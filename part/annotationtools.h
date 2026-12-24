@@ -65,6 +65,11 @@ public:
 
     virtual QCursor cursor() const;
 
+    // OkularInk: called before event() with the pen's pressure (0.5 for the mouse) and whether it is the eraser end
+    virtual void setPenState(double /*pressure*/, bool /*eraserEnd*/)
+    {
+    }
+
 protected:
     PageViewItem *item()
     {

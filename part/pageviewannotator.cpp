@@ -18,6 +18,7 @@
 #include <QList>
 #include <QLoggingCategory>
 #include <QPainter>
+#include <QPointingDevice> // OkularInk
 #include <QSet>
 #include <QVariant>
 
@@ -42,6 +43,7 @@
 #include "editannottooldialog.h"
 #include "gui/debug_ui.h"
 #include "gui/guiutils.h"
+#include "inkengine.h" // OkularInk
 #include "pageview.h"
 #include "settings.h"
 #include "signaturepartutils.h"
@@ -846,6 +848,63 @@ public:
         m_toolsDefinition.documentElement().appendChild(toolElement);
     }
 
+    // OkularInk: tool lists saved by the user don't have the ink tools, and tools.xml leaves
+    // the pens' defaults to inkbrush, so add what is missing
+    void completeInkTools()
+    {
+        const struct {
+            int id;
+            const char *type;
+            const char *engine;
+            const char *pen;
+        } inkTools[] = {
+            {PageViewAnnotator::InkBallpointToolId, "ink-ballpoint", "InkPen", "ballpoint"},
+            {PageViewAnnotator::InkBallpointToolId + 1, "ink-fountain", "InkPen", "fountain"},
+            {PageViewAnnotator::InkBallpointToolId + 2, "ink-pencil", "InkPen", "pencil"},
+            {PageViewAnnotator::InkBallpointToolId + 3, "ink-marker", "InkPen", "marker"},
+            {PageViewAnnotator::InkBallpointToolId + 4, "ink-highlighter", "InkPen", "highlighter"},
+            {PageViewAnnotator::InkBallpointToolId + 5, "ink-eraser", "InkEraser", nullptr},
+            {PageViewAnnotator::InkBallpointToolId + 6, "ink-lasso", "InkLasso", nullptr},
+        };
+        for (const auto &inkTool : inkTools) {
+            QDomElement toolElement = tool(inkTool.id);
+            if (toolElement.isNull()) {
+                toolElement = m_toolsDefinition.createElement(QStringLiteral("tool"));
+                toolElement.setAttribute(QStringLiteral("id"), inkTool.id);
+                toolElement.setAttribute(QStringLiteral("type"), QLatin1String(inkTool.type));
+                m_toolsDefinition.documentElement().appendChild(toolElement);
+                m_toolsCount++;
+            }
+            QDomElement engineElement = toolElement.firstChildElement(QStringLiteral("engine"));
+            if (engineElement.isNull()) {
+                engineElement = m_toolsDefinition.createElement(QStringLiteral("engine"));
+                engineElement.setAttribute(QStringLiteral("type"), QLatin1String(inkTool.engine));
+                toolElement.appendChild(engineElement);
+            }
+            if (!inkTool.pen) {
+                continue;
+            }
+            engineElement.setAttribute(QStringLiteral("pen"), QLatin1String(inkTool.pen));
+            QDomElement annotationElement = engineElement.firstChildElement(QStringLiteral("annotation"));
+            if (annotationElement.isNull()) {
+                annotationElement = m_toolsDefinition.createElement(QStringLiteral("annotation"));
+                annotationElement.setAttribute(QStringLiteral("type"), QStringLiteral("Ink"));
+                engineElement.appendChild(annotationElement);
+            }
+            const Ink::Brush brush = Ink::defaultBrush(Ink::toolFromId(QLatin1String(inkTool.pen)));
+            if (!annotationElement.hasAttribute(QStringLiteral("color"))) {
+                engineElement.setAttribute(QStringLiteral("color"), brush.color.name(QColor::HexRgb));
+                annotationElement.setAttribute(QStringLiteral("color"), brush.color.name(QColor::HexRgb));
+            }
+            if (!annotationElement.hasAttribute(QStringLiteral("width"))) {
+                annotationElement.setAttribute(QStringLiteral("width"), QString::number(brush.size));
+            }
+            if (!annotationElement.hasAttribute(QStringLiteral("opacity"))) {
+                annotationElement.setAttribute(QStringLiteral("opacity"), QString::number(brush.opacity));
+            }
+        }
+    }
+
     bool updateTool(QDomElement newToolElement, int toolId)
     {
         QDomElement toolElement = tool(toolId);
@@ -887,6 +946,7 @@ private:
 
 /** PageViewAnnotator **/
 const int PageViewAnnotator::STAMP_TOOL_ID = 14;
+const int PageViewAnnotator::InkBallpointToolId = 15; // OkularInk
 
 PageViewAnnotator::PageViewAnnotator(PageView *parent, Okular::Document *storage)
     : QObject(parent)
@@ -926,6 +986,7 @@ void PageViewAnnotator::reparseBuiltinToolsConfig()
         m_builtinToolsDefinition = new AnnotationTools();
     }
     m_builtinToolsDefinition->setTools(Okular::Settings::builtinAnnotationTools());
+    m_builtinToolsDefinition->completeInkTools(); // OkularInk
 
     if (m_actionHandler) {
         m_actionHandler->reparseBuiltinToolsConfig();
@@ -978,9 +1039,76 @@ bool PageViewAnnotator::annotating() const
     return active() && m_lockedItem;
 }
 
-QCursor PageViewAnnotator::cursor() const
+QCursor PageViewAnnotator::cursor(const PageViewItem *item) const
 {
+    // OkularInk
+    if (const InkEngine *ink = inkEngine()) {
+        const PageViewItem *cursorItem = item ? item : m_lockedItem;
+        const double pixelsPerPoint = cursorItem ? cursorItem->uncroppedWidth() / cursorItem->page()->sizeInPoints().width() : 1.0;
+        return ink->cursorFor(pixelsPerPoint, m_pageView->devicePixelRatioF());
+    }
     return m_engine ? m_engine->cursor() : Qt::CrossCursor;
+}
+
+// OkularInk
+InkEngine *PageViewAnnotator::inkEngine() const
+{
+    return dynamic_cast<InkEngine *>(m_engine);
+}
+
+void PageViewAnnotator::updateContentRect(const QRect &rect)
+{
+    m_pageView->viewport()->update(rect.translated(-m_pageView->contentAreaPosition()));
+}
+
+void PageViewAnnotator::forgetItems()
+{
+    m_pendingStrokes.clear();
+    if (InkEngine *ink = inkEngine()) {
+        ink->reset();
+        m_lockedItem = nullptr;
+        m_lastDrawnRect = QRect();
+    }
+}
+
+void PageViewAnnotator::pageChanged(int pageNumber, int changedFlags)
+{
+    const quint64 renderSerial = (changedFlags & Okular::DocumentObserver::Pixmap) ? m_document->notifiedRenderSerial() : 0;
+    for (auto it = m_pendingStrokes.begin(); it != m_pendingStrokes.end();) {
+        bool drop = false;
+        if (it->item->pageNumber() == pageNumber) {
+            const Okular::Annotation *annotation = m_document->page(pageNumber)->annotation(it->name);
+            drop = !annotation || renderSerial > it->renderSerial || (!it->boundary.isNull() && !(annotation->boundingRectangle() == it->boundary));
+        }
+        if (drop) {
+            updateContentRect(it->item->uncroppedGeometry());
+            it = m_pendingStrokes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // a selection may have been moved or removed by undo
+    if ((changedFlags & Okular::DocumentObserver::Annotations) && inkEngine() && m_lockedItem && m_lockedItem->pageNumber() == pageNumber) {
+        updateContentRect(m_lockedItem->uncroppedGeometry());
+    }
+}
+
+void PageViewAnnotator::paintPendingStrokes(QPainter *painter, const QRect paintRect) const
+{
+    for (const PendingStroke &stroke : m_pendingStrokes) {
+        const PageViewItem *item = stroke.item;
+        if (!item->isVisible() || !item->croppedGeometry().intersects(paintRect) || !m_document->page(item->pageNumber())->annotation(stroke.name)) {
+            continue;
+        }
+        const QSizeF size = item->page()->sizeInPoints();
+        painter->save();
+        painter->setClipRect(paintRect.intersected(item->croppedGeometry()), Qt::IntersectClip);
+        painter->translate(item->uncroppedGeometry().topLeft());
+        painter->scale(item->uncroppedWidth() / size.width(), item->uncroppedHeight() / size.height());
+        Ink::paint(*painter, stroke.brush, stroke.lanes);
+        painter->restore();
+    }
 }
 
 QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::EventType eventType, const AnnotatorEngine::Button button, const AnnotatorEngine::Modifiers modifiers, const QPointF pos, PageViewItem *item)
@@ -995,11 +1123,34 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
     // if the right mouse button was pressed, we simply do nothing. In this way, we are still editing the annotation
     // and so this function will receive and process the right mouse button release event too. If we detach now the annotation tool,
     // the release event will be processed by the PageView class which would create the annotation property widget, and we do not want this.
+    InkEngine *ink = inkEngine(); // OkularInk
     if (button == AnnotatorEngine::Right && eventType == AnnotatorEngine::Press) {
         return QRect();
     } else if (button == AnnotatorEngine::Right && eventType == AnnotatorEngine::Release) {
+        // OkularInk: a right click during a stroke is ignored, with a selection it only clears that
+        if (ink && ink->busy() && (QApplication::mouseButtons() & Qt::LeftButton)) {
+            return QRect();
+        }
+        if (ink && ink->hasSelection()) {
+            ink->reset();
+            m_lockedItem = nullptr;
+            m_lastDrawnRect = QRect();
+            m_pageView->viewport()->update();
+            return QRect();
+        }
         detachAnnotation();
         return QRect();
+    }
+
+    // OkularInk: ink tools follow the page that is pressed on
+    if (ink && m_lockedItem && eventType == AnnotatorEngine::Press && button == AnnotatorEngine::Left && item != m_lockedItem) {
+        ink->reset();
+        m_lockedItem = nullptr;
+        m_lastDrawnRect = QRect();
+        m_pageView->viewport()->update();
+        if (!item) {
+            return QRect();
+        }
     }
 
     // 1. lock engine to current item
@@ -1040,6 +1191,8 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
     // 4. if engine has finished, apply Annotation to the page
     if (m_engine->creationCompleted()) {
         // apply engine data to the Annotation's and reset engine
+        // OkularInk: end() may change the document, which must not invalidate the item used below
+        const int pageNumber = m_lockedItem->pageNumber();
         const QList<Okular::Annotation *> annotations = m_engine->end();
         // attach the newly filled annotations to the page
         for (Okular::Annotation *annotation : annotations) {
@@ -1050,7 +1203,30 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
             annotation->setCreationDate(QDateTime::currentDateTime());
             annotation->setModificationDate(QDateTime::currentDateTime());
             annotation->setAuthor(Okular::Settings::identityAuthor());
-            m_document->addPageAnnotation(m_lockedItem->pageNumber(), annotation);
+
+            // OkularInk: registered before adding, the new pixmap may arrive during the call
+            const InkPenEngine *pen = dynamic_cast<InkPenEngine *>(m_engine);
+            const QString name = annotation->uniqueName();
+            if (pen) {
+                m_pendingStrokes.append({m_lockedItem, name, pen->brush(), pen->finishedLanes(), m_document->renderSerial(), Okular::NormalizedRect()});
+            }
+
+            m_document->addPageAnnotation(pageNumber, annotation);
+
+            // OkularInk
+            if (pen) {
+                for (int i = m_pendingStrokes.size() - 1; i >= 0; --i) {
+                    if (m_pendingStrokes[i].name != name) {
+                        continue;
+                    }
+                    if (annotation->flags() & Okular::Annotation::ExternallyDrawn) {
+                        m_pendingStrokes[i].boundary = annotation->boundingRectangle();
+                    } else {
+                        // PagePainter draws it right away
+                        m_pendingStrokes.removeAt(i);
+                    }
+                }
+            }
 
             if (auto signatureAnnotation = dynamic_cast<Okular::SignatureAnnotation *>(annotation)) {
                 m_pageView->startSigning(signatureAnnotation);
@@ -1079,7 +1255,13 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
             m_continuousMode = false;
         }
 
-        if (m_continuousMode) {
+        // OkularInk: ink tools stay as they are, whatever "Keep Active" says
+        if (ink) {
+            if (!ink->hasSelection()) {
+                m_lockedItem = nullptr;
+                m_lastDrawnRect = QRect();
+            }
+        } else if (m_continuousMode) {
             selectLastTool();
         } else {
             detachAnnotation();
@@ -1101,6 +1283,9 @@ QRect PageViewAnnotator::routeMouseEvent(QMouseEvent *e, PageViewItem *item)
     // Constrain angle if action checked XOR shift button pressed.
     modifiers.constrainRatioAndAngle = (bool(constrainRatioAndAngleActive()) != bool(e->modifiers() & Qt::ShiftModifier));
 
+    if (m_engine) {
+        m_engine->setPenState(0.5, false); // OkularInk
+    }
     return performRouteMouseOrTabletEvent(eventType, button, modifiers, e->position(), item);
 }
 
@@ -1108,7 +1293,8 @@ QRect PageViewAnnotator::routeTabletEvent(QTabletEvent *e, PageViewItem *item, c
 {
     // Unlike routeMouseEvent, routeTabletEvent must explicitly ignore events it doesn't care about so that
     // the corresponding mouse event will later be delivered.
-    if (!item) {
+    // OkularInk: a stroke that leaves the page still belongs to the pen
+    if (!item && !(inkEngine() && m_lockedItem)) {
         e->ignore();
         return QRect();
     }
@@ -1125,11 +1311,28 @@ QRect PageViewAnnotator::routeTabletEvent(QTabletEvent *e, PageViewItem *item, c
 
     const QPointF globalPosF = e->globalPosition();
     const QPointF localPosF = globalPosF - localOriginInGlobal;
-    return performRouteMouseOrTabletEvent(eventType, button, modifiers, localPosF, item);
+
+    // OkularInk
+    const bool eraserEnd = e->pointerType() == QPointingDevice::PointerType::Eraser;
+    if (m_engine) {
+        m_engine->setPenState(e->pressure(), eraserEnd);
+    }
+    const QRect rect = performRouteMouseOrTabletEvent(eventType, button, modifiers, localPosF, item);
+    if (eraserEnd && inkEngine()) {
+        m_pageView->updateCursor();
+    }
+    return rect;
 }
 
 bool PageViewAnnotator::routeKeyEvent(QKeyEvent *event)
 {
+    // OkularInk: Delete and Escape act on the lasso selection first
+    if (InkEngine *ink = inkEngine(); ink && ink->keyPressed(event->key())) {
+        m_lockedItem = nullptr;
+        m_lastDrawnRect = QRect();
+        m_pageView->viewport()->update();
+        return true;
+    }
     if (event->key() == Qt::Key_Escape) {
         detachAnnotation();
         return true;
@@ -1139,13 +1342,20 @@ bool PageViewAnnotator::routeKeyEvent(QKeyEvent *event)
 
 bool PageViewAnnotator::routePaints(const QRect wantedRect) const
 {
+    // OkularInk: finished strokes, and selections that survive a zoom
+    if (!m_pendingStrokes.isEmpty() || (inkEngine() && m_lockedItem)) {
+        return true;
+    }
     return m_engine && wantedRect.intersects(m_lastDrawnRect) && m_lockedItem;
 }
 
 void PageViewAnnotator::routePaint(QPainter *painter, const QRect paintRect)
 {
+    paintPendingStrokes(painter, paintRect); // OkularInk
+
     // if there's no locked item, then there's no decided place to draw on
-    if (!m_lockedItem) {
+    const bool ink = inkEngine() != nullptr; // OkularInk
+    if (!m_engine || !m_lockedItem || (ink && !m_lockedItem->isVisible())) {
         return;
     }
 
@@ -1162,7 +1372,8 @@ void PageViewAnnotator::routePaint(QPainter *painter, const QRect paintRect)
     // TODO: Clip annotation painting to cropped page.
 
     // transform cliprect from absolute to item relative coords
-    QRect annotRect = paintRect.intersected(m_lastDrawnRect);
+    // OkularInk: ink engines repaint their selection at any time
+    QRect annotRect = ink ? paintRect.intersected(m_lockedItem->croppedGeometry()) : paintRect.intersected(m_lastDrawnRect);
     annotRect.translate(-itemRect.topLeft());
 
     // use current engine for painting (in virtual page coordinates)
@@ -1241,6 +1452,12 @@ void PageViewAnnotator::selectTool(AnnotationTools *toolsDefinition, int toolId,
                 m_engine = new PolyLineEngine(engineElement);
             } else if (type == QLatin1String("TextSelector")) {
                 m_engine = new TextSelectorEngine(engineElement, m_pageView);
+            } else if (type == QLatin1String("InkPen")) { // OkularInk
+                m_engine = new InkPenEngine(engineElement, m_document);
+            } else if (type == QLatin1String("InkEraser")) {
+                m_engine = new InkEraserEngine(engineElement, m_document);
+            } else if (type == QLatin1String("InkLasso")) {
+                m_engine = new InkLassoEngine(engineElement, m_document);
             } else {
                 qCWarning(OkularUiDebug).nospace() << "tools.xml: engine type:'" << type << "' is not defined!";
             }

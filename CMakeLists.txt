@@ -523,6 +523,7 @@ if(BUILD_DESKTOP)
     part/drawingtoolactions.cpp
     part/exportimagedialog.cpp
     part/fileprinterpreview.cpp
+    part/inkengine.cpp # OkularInk
     part/findbar.cpp
     part/formwidgets.cpp
     part/kleopatraintegration.h
@@ -585,6 +586,7 @@ target_link_libraries(okularpart okularcore
     KF6::WindowSystem
     KF6::TextWidgets
     KF6::ColorScheme
+    okularinkbrush # OkularInk
 )
 if (TARGET Qt6::DBus)
     target_link_libraries(okularpart Qt6::DBus)

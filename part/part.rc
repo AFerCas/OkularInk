@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE gui SYSTEM "kpartgui.dtd">
-<gui name="okular_part" version="56">
+<gui name="okular_part" version="57">
 <MenuBar>
   <Menu name="file"><text>&amp;File</text>
     <Action name="get_new_stuff" group="file_open"/>
@@ -122,7 +122,15 @@
   <Action priority="0" name="view_zoom_out"/>
   <Action priority="0" name="view_zoom_in"/>
 </ActionProperties>
-<ToolBar name="annotationToolBar" iconText="icononly" newline="true" hidden="true"><text>Annotation Toolbar</text>
+<ToolBar name="annotationToolBar" iconText="icononly" newline="true"><text>Annotation Toolbar</text>
+  <Action name="annotation_ink_ballpoint"/>
+  <Action name="annotation_ink_fountain"/>
+  <Action name="annotation_ink_pencil"/>
+  <Action name="annotation_ink_marker"/>
+  <Action name="annotation_ink_highlighter"/>
+  <Action name="annotation_ink_eraser"/>
+  <Action name="annotation_ink_lasso"/>
+  <Separator/>
   <Action name="annotation_highlighter"/>
   <Action name="annotation_underline"/>
   <Action name="annotation_squiggle"/>

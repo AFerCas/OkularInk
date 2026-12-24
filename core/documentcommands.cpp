@@ -18,6 +18,7 @@
 #include "utils_p.h"
 
 #include <KLocalizedString>
+#include <utility> // OkularInk
 
 namespace Okular
 {
@@ -60,6 +61,7 @@ AddAnnotationCommand::AddAnnotationCommand(Okular::DocumentPrivate *docPriv, Oku
     , m_done(false)
 {
     setText(i18nc("Add an annotation to the page", "add annotation"));
+    m_quiet = annotation->uniqueName().startsWith(QLatin1String("okularink-")); // OkularInk
 }
 
 AddAnnotationCommand::~AddAnnotationCommand()
@@ -78,7 +80,10 @@ void AddAnnotationCommand::undo()
 
 void AddAnnotationCommand::redo()
 {
-    moveViewportIfBoundingRectNotFullyVisible(m_annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+    // OkularInk: writing must not scroll the view
+    if (!std::exchange(m_quiet, false)) {
+        moveViewportIfBoundingRectNotFullyVisible(m_annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+    }
     m_docPriv->performAddPageAnnotation(m_pageNumber, m_annotation);
     m_done = true;
 }
@@ -106,6 +111,7 @@ RemoveAnnotationCommand::RemoveAnnotationCommand(Okular::DocumentPrivate *doc, O
     , m_done(false)
 {
     setText(i18nc("Remove an annotation from the page", "remove annotation"));
+    m_quiet = annotation->uniqueName().startsWith(QLatin1String("okularink-")); // OkularInk
 }
 
 RemoveAnnotationCommand::~RemoveAnnotationCommand()
@@ -124,7 +130,10 @@ void RemoveAnnotationCommand::undo()
 
 void RemoveAnnotationCommand::redo()
 {
-    moveViewportIfBoundingRectNotFullyVisible(m_annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+    // OkularInk
+    if (!std::exchange(m_quiet, false)) {
+        moveViewportIfBoundingRectNotFullyVisible(m_annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+    }
     m_docPriv->performRemovePageAnnotation(m_pageNumber, m_annotation);
     m_done = true;
 }
@@ -188,6 +197,7 @@ TranslateAnnotationCommand::TranslateAnnotationCommand(DocumentPrivate *docPriv,
     , m_completeDrag(completeDrag)
 {
     setText(i18nc("Translate an annotation's position on the page", "translate annotation"));
+    m_quiet = annotation->uniqueName().startsWith(QLatin1String("okularink-")); // OkularInk
 }
 
 void TranslateAnnotationCommand::undo()
@@ -199,7 +209,10 @@ void TranslateAnnotationCommand::undo()
 
 void TranslateAnnotationCommand::redo()
 {
-    moveViewportIfBoundingRectNotFullyVisible(translateBoundingRectangle(m_delta), m_docPriv, m_pageNumber);
+    // OkularInk
+    if (!std::exchange(m_quiet, false)) {
+        moveViewportIfBoundingRectNotFullyVisible(translateBoundingRectangle(m_delta), m_docPriv, m_pageNumber);
+    }
     m_annotation->translate(m_delta);
     m_docPriv->performModifyPageAnnotation(m_pageNumber, m_annotation, true);
 }

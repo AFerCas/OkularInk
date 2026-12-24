@@ -11,6 +11,7 @@
 #include <QDebug>
 #include <QIcon>
 #include <QPainter>
+#include <QPainterPath> // OkularInk
 #include <QPalette>
 #include <QPixmap>
 #include <QRect>
@@ -448,6 +449,9 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
                 const QList<QList<Okular::NormalizedPoint>> transformedInkPaths = ia->transformedInkPaths();
 
                 const QPen inkPen = buildPen(a, a->style().width(), acolor);
+                // OkularInk: our widths are in points and are painted as Ink::paint() and Poppler do
+                const bool okularInk = a->uniqueName().startsWith(QLatin1String("okularink-"));
+                QPainterPath inkLanes;
 
                 for (const QList<Okular::NormalizedPoint> &inkPath : transformedInkPaths) {
                     // normalize page point to image
@@ -459,7 +463,22 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
                         path.append(point);
                     }
                     // draw the normalized path into image
-                    drawShapeOnImage(backImage, path, false, inkPen, QBrush(), pageScale);
+                    if (okularInk) { // OkularInk
+                        QPolygonF lane;
+                        for (const Okular::NormalizedPoint &point : std::as_const(path)) {
+                            lane.append(QPointF(point.x * limits.width(), point.y * limits.height()));
+                        }
+                        inkLanes.addPolygon(lane);
+                    } else {
+                        drawShapeOnImage(backImage, path, false, inkPen, QBrush(), pageScale);
+                    }
+                }
+                if (okularInk) { // OkularInk: one call, so that overlapping lanes are blended once
+                    QPen pen(acolor, a->style().width() * scaledWidth / page->sizeInPoints().width(), Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+                    pen.setMiterLimit(5.0);
+                    QPainter lanePainter(&backImage);
+                    lanePainter.setRenderHint(QPainter::Antialiasing);
+                    lanePainter.strokePath(inkLanes, pen);
                 }
             }
         } // end current annotation drawing

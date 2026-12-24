@@ -29,6 +29,7 @@
 #include "annotationwidgets.h"
 #include "core/annotations.h"
 #include "gui/guiutils.h"
+#include "inkbrush.h" // OkularInk
 #include "pageview.h"
 #include "pageviewannotator.h"
 #include "settings.h"
@@ -74,6 +75,10 @@ public:
         , textToolsEnabled(false)
     {
     }
+
+    // OkularInk: the pens have their own widths
+    void setWidthValues(const QList<double> &values);
+    QList<double> widthValues;
 
     QAction *selectActionItem(KSelectAction *aList, QAction *aCustomCurrent, double value, const QList<double> &defaultValues, const QIcon &icon, const QString &label);
 
@@ -205,6 +210,26 @@ void AnnotationActionHandlerPrivate::maybeUpdateCustomStampAction(const QString 
     }
 }
 
+// OkularInk
+void AnnotationActionHandlerPrivate::setWidthValues(const QList<double> &values)
+{
+    if (values == widthValues) {
+        return;
+    }
+    widthValues = values;
+    const QList<QAction *> old = aWidth->actions();
+    for (QAction *action : old) {
+        aWidth->removeAction(action);
+        action->deleteLater(); // one of them may be the action that was just triggered
+    }
+    aCustomWidth = nullptr;
+    for (double width : values) {
+        KToggleAction *ann = new KToggleAction(widthIcon(width), i18nc("@item:inlistbox", "Width %1", width), q);
+        aWidth->addAction(ann);
+        QObject::connect(ann, &QAction::triggered, q, [this, width]() { annotator->setAnnotationWidth(width); });
+    }
+}
+
 void AnnotationActionHandlerPrivate::parseTool(int toolId)
 {
     if (toolId == -1) {
@@ -242,7 +267,10 @@ void AnnotationActionHandlerPrivate::parseTool(int toolId)
     // if the width value is not a default one, insert a new action in the width list
     if (annElement.hasAttribute(QStringLiteral("width"))) {
         double width = annElement.attribute(QStringLiteral("width")).toDouble();
-        aCustomWidth = selectActionItem(aWidth, aCustomWidth, width, widthStandardValues, widthIcon(width), i18nc("@item:inlistbox", "Width %1", width));
+        // OkularInk
+        const QString pen = engineElement.attribute(QStringLiteral("pen"));
+        setWidthValues(pen.isEmpty() ? widthStandardValues : Ink::standardSizes(Ink::toolFromId(pen)));
+        aCustomWidth = selectActionItem(aWidth, aCustomWidth, width, widthValues, widthIcon(width), i18nc("@item:inlistbox", "Width %1", width));
     }
 
     // if the opacity value is not a default one, insert a new action in the opacity list
@@ -271,7 +299,10 @@ void AnnotationActionHandlerPrivate::updateConfigActions(const QString &annotTyp
     const bool isPolygon = annotType == QStringLiteral("polygon");
     const bool isShape = annotType == QStringLiteral("rectangle") || annotType == QStringLiteral("ellipse") || isPolygon;
     const bool isStraightLine = annotType == QStringLiteral("straight-line");
-    const bool isLine = annotType == QStringLiteral("ink") || isStraightLine;
+    // OkularInk
+    const bool isInkWithoutSettings = annotType == QLatin1String("ink-eraser") || annotType == QLatin1String("ink-lasso");
+    const bool isInkTool = annotType.startsWith(QLatin1String("ink-"));
+    const bool isLine = annotType == QStringLiteral("ink") || isStraightLine || (isInkTool && !isInkWithoutSettings);
     const bool isStamp = annotType == QStringLiteral("stamp");
 
     if (isTypewriter) {
@@ -281,14 +312,14 @@ void AnnotationActionHandlerPrivate::updateConfigActions(const QString &annotTyp
     }
     aInnerColor->setIcon(GuiUtils::createColorIcon({currentInnerColor}, QIcon::fromTheme(QStringLiteral("format-fill-color"))));
 
-    aAddToQuickTools->setEnabled(isAnnotationSelected);
+    aAddToQuickTools->setEnabled(isAnnotationSelected && !isInkTool); // OkularInk
     aWidth->setEnabled(isLine || isShape);
-    aColor->setEnabled(isAnnotationSelected && !isStamp);
+    aColor->setEnabled(isAnnotationSelected && !isStamp && !isInkWithoutSettings);
     aInnerColor->setEnabled(isShape);
-    aOpacity->setEnabled(isAnnotationSelected);
+    aOpacity->setEnabled(isAnnotationSelected && !isInkWithoutSettings);
     aFont->setEnabled(isText);
     aConstrainRatioAndAngle->setEnabled(isStraightLine || isShape);
-    aAdvancedSettings->setEnabled(isAnnotationSelected);
+    aAdvancedSettings->setEnabled(isAnnotationSelected && !isInkTool); // the dialog does not know the ink tools
 
     // set tooltips
     if (!isAnnotationSelected) {
@@ -613,6 +644,37 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
         toolId++;
     }
 
+    // OkularInk: these have fixed ids in tools.xml, after the stamp
+    const struct {
+        const char *name;
+        const char *icon;
+        const char *fallbackIcon;
+        QString text;
+        QKeySequence shortcut;
+    } inkTools[] = {
+        {"annotation_ink_ballpoint", "okularink-ballpoint", "draw-freehand", i18nc("@action:intoolbar Annotation tool", "Ballpoint Pen"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_1)},
+        {"annotation_ink_fountain", "okularink-fountain", "draw-calligraphic", i18nc("@action:intoolbar Annotation tool", "Fountain Pen"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_2)},
+        {"annotation_ink_pencil", "okularink-pencil", "draw-freehand", i18nc("@action:intoolbar Annotation tool", "Pencil"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_3)},
+        {"annotation_ink_marker", "okularink-marker", "draw-brush", i18nc("@action:intoolbar Annotation tool", "Marker"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_4)},
+        {"annotation_ink_highlighter", "okularink-highlighter", "draw-highlight", i18nc("@action:intoolbar Annotation tool", "Highlighter Pen"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_5)},
+        {"annotation_ink_eraser", "okularink-eraser", "draw-eraser", i18nc("@action:intoolbar Annotation tool", "Eraser"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_E)},
+        {"annotation_ink_lasso", "okularink-lasso", "edit-select-lasso", i18nc("@action:intoolbar Annotation tool", "Lasso"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_L)},
+    };
+    int inkToolId = PageViewAnnotator::InkBallpointToolId;
+    for (const auto &inkTool : inkTools) {
+        const QIcon icon = QIcon::fromTheme(QLatin1String(inkTool.icon), QIcon::fromTheme(QLatin1String(inkTool.fallbackIcon)));
+        KToggleAction *ann = new KToggleAction(icon, inkTool.text, this);
+        d->agTools->addAction(ann);
+        connect(ann, &QAction::toggled, this, [this, inkToolId](bool checked) {
+            if (checked) {
+                d->selectTool(inkToolId);
+            }
+        });
+        ac->addAction(QLatin1String(inkTool.name), ann);
+        ac->setDefaultShortcut(ann, inkTool.shortcut);
+        inkToolId++;
+    }
+
     // Stamp action
     d->aStamp = new ToggleActionMenu(QIcon::fromTheme(QStringLiteral("tag")), i18nc("@action", "Stamp"), this);
     d->aStamp->setPopupMode(QToolButton::MenuButtonPopup);
@@ -682,11 +744,7 @@ AnnotationActionHandler::AnnotationActionHandler(PageViewAnnotator *parent, KAct
     // Width list
     d->aWidth = new KSelectAction(QIcon::fromTheme(QStringLiteral("edit-line-width")), i18nc("@action:intoolbar Current annotation config option", "Line width"), this);
     d->aWidth->setToolBarMode(KSelectAction::MenuMode);
-    for (auto width : d->widthStandardValues) {
-        KToggleAction *ann = new KToggleAction(d->widthIcon(width), i18nc("@item:inlistbox", "Width %1", width), this);
-        d->aWidth->addAction(ann);
-        connect(ann, &QAction::triggered, this, [this, width]() { d->annotator->setAnnotationWidth(width); });
-    }
+    d->setWidthValues(d->widthStandardValues); // OkularInk
 
     // Opacity list
     d->aOpacity = new KSelectAction(QIcon::fromTheme(QStringLiteral("edit-opacity")), i18nc("@action:intoolbar Current annotation config option", "Opacity"), this);

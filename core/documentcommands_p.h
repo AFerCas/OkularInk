@@ -49,6 +49,7 @@ private:
     Okular::Annotation *m_annotation;
     int m_pageNumber;
     bool m_done;
+    bool m_quiet = false; // OkularInk: do not scroll on the first redo()
 };
 
 class RemoveAnnotationCommand : public OkularUndoCommand
@@ -66,6 +67,7 @@ private:
     Okular::Annotation *m_annotation;
     int m_pageNumber;
     bool m_done;
+    bool m_quiet = false; // OkularInk: do not scroll on the first redo()
 };
 
 class ModifyAnnotationPropertiesCommand : public OkularUndoCommand
@@ -105,6 +107,7 @@ private:
     int m_pageNumber;
     Okular::NormalizedPoint m_delta;
     bool m_completeDrag;
+    bool m_quiet = false; // OkularInk: do not scroll on the first redo()
 };
 
 class AdjustAnnotationCommand : public OkularUndoCommand

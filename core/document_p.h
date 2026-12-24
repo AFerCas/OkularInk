@@ -111,6 +111,12 @@ public:
         calculateMaxTextPages();
     }
 
+    // OkularInk: the DPI page sizes are expressed in
+    QSizeF m_dpi {72, 72};
+    // OkularInk: number of pixmap renders started, and that of the render observers are being told about
+    quint64 m_renderSerial = 0;
+    quint64 m_notifiedRenderSerial = 0;
+
     // private methods
     bool updateMetadataXmlNameAndDocSize();
     QString pagesSizeString() const;

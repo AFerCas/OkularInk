@@ -98,6 +98,7 @@ public:
     NormalizedRect mNormalizedRect;
     QAtomicInt mShouldAbortRender;
     QImage mResultImage;
+    quint64 mSerial = 0; // OkularInk
 };
 
 class TextRequestPrivate

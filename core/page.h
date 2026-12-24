@@ -15,6 +15,8 @@
 #include "okularcore_export.h"
 #include "textpage.h"
 
+#include <QSizeF> // OkularInk
+
 class QPixmap;
 
 class PagePainter;
@@ -100,6 +102,12 @@ public:
      * Returns the height of the page.
      */
     double height() const;
+
+    /**
+     * OkularInk: returns the size of the page, as displayed, in points (1/72 inch).
+     * width() and height() are in units of the output DPI.
+     */
+    QSizeF sizeInPoints() const;
 
     /**
      * Returns the ration (height / width) of the page.

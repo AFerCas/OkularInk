@@ -130,4 +130,25 @@ Annotation
             <annotation type="Stamp"/>
         </engine>
     </tool>
+    <tool id="15" type="ink-ballpoint">
+        <engine type="InkPen" pen="ballpoint"/>
+    </tool>
+    <tool id="16" type="ink-fountain">
+        <engine type="InkPen" pen="fountain"/>
+    </tool>
+    <tool id="17" type="ink-pencil">
+        <engine type="InkPen" pen="pencil"/>
+    </tool>
+    <tool id="18" type="ink-marker">
+        <engine type="InkPen" pen="marker"/>
+    </tool>
+    <tool id="19" type="ink-highlighter">
+        <engine type="InkPen" pen="highlighter"/>
+    </tool>
+    <tool id="20" type="ink-eraser">
+        <engine type="InkEraser"/>
+    </tool>
+    <tool id="21" type="ink-lasso">
+        <engine type="InkLasso"/>
+    </tool>
 </annotatingTools>

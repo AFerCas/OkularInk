@@ -921,6 +921,7 @@ Document::OpenResult DocumentPrivate::openDocumentInternal(const KPluginMetaData
     const QSizeF dpi = Utils::realDpi(window);
     qCDebug(OkularCoreDebug) << "Output DPI:" << dpi;
     m_generator->setDPI(dpi);
+    m_dpi = dpi; // OkularInk
 
     Document::OpenResult openResult = Document::OpenError;
     if (!isstdin) {
@@ -1527,6 +1528,7 @@ void DocumentPrivate::sendGeneratorPixmapRequest()
         // a sync generation would end with requestDone() -> deadlock, and
         // we can not really know if the generator can do async requests
         m_executingPixmapRequests.push_back(request);
+        request->d->mSerial = ++m_renderSerial; // OkularInk
         m_pixmapRequestsMutex.unlock();
         m_generator->generatePixmap(request);
     } else {
@@ -3539,6 +3541,27 @@ void Document::editPageAnnotationContents(int page, Annotation *annotation, cons
     d->m_undoStack->push(uc);
 }
 
+// OkularInk
+void Document::beginUndoMacro(const QString &text)
+{
+    d->m_undoStack->beginMacro(text);
+}
+
+void Document::endUndoMacro()
+{
+    d->m_undoStack->endMacro();
+}
+
+quint64 Document::renderSerial() const
+{
+    return d->m_renderSerial;
+}
+
+quint64 Document::notifiedRenderSerial() const
+{
+    return d->m_notifiedRenderSerial;
+}
+
 bool Document::canRemovePageAnnotation(const Annotation *annotation) const
 {
     if (!annotation || (annotation->flags() & Annotation::DenyDelete)) {
@@ -4958,15 +4981,25 @@ bool Document::swapBackingFile(const QString &newFileName, const QUrl &url)
             for (int i = 0; i < d->m_undoStack->count(); ++i) {
                 // Trust me on the const_cast ^_^
                 QUndoCommand *uc = const_cast<QUndoCommand *>(d->m_undoStack->command(i));
-                if (OkularUndoCommand *ouc = dynamic_cast<OkularUndoCommand *>(uc)) {
-                    const bool success = ouc->refreshInternalPageReferences(newPagesVector);
-                    if (!success) {
-                        qWarning() << "Document::swapBackingFile: refreshInternalPageReferences failed" << ouc;
+                // OkularInk: a macro (several annotations erased or moved at once) holds its commands as children
+                QList<QUndoCommand *> commands;
+                for (int j = 0; j < uc->childCount(); ++j) {
+                    commands.append(const_cast<QUndoCommand *>(uc->child(j)));
+                }
+                if (commands.isEmpty()) {
+                    commands.append(uc);
+                }
+                for (QUndoCommand *command : std::as_const(commands)) {
+                    if (OkularUndoCommand *ouc = dynamic_cast<OkularUndoCommand *>(command)) {
+                        const bool success = ouc->refreshInternalPageReferences(newPagesVector);
+                        if (!success) {
+                            qWarning() << "Document::swapBackingFile: refreshInternalPageReferences failed" << ouc;
+                            return false;
+                        }
+                    } else {
+                        qWarning() << "Document::swapBackingFile: Unhandled undo command" << command;
                         return false;
                     }
-                } else {
-                    qWarning() << "Document::swapBackingFile: Unhandled undo command" << uc;
-                    return false;
                 }
             }
 
@@ -5535,7 +5568,9 @@ void DocumentPrivate::requestDone(PixmapRequest *req)
             m_allocatedPixmapsTotalMemory += memoryBytes;
 
             // 2. notify an observer that its pixmap changed
+            m_notifiedRenderSerial = req->d->mSerial; // OkularInk
             observer->notifyPageChanged(req->pageNumber(), DocumentObserver::Pixmap);
+            m_notifiedRenderSerial = 0; // OkularInk
         }
 #ifndef NDEBUG
         else {

@@ -1451,6 +1451,11 @@ void PageView::notifySetup(const QList<Okular::Page *> &pageSet, int setupFlags)
     // mouseAnnotation must not access our PageViewItem widgets any longer
     d->mouseAnnotation->reset();
 
+    // OkularInk
+    if (d->annotator) {
+        d->annotator->forgetItems();
+    }
+
     // delete all widgets (one for each page in pageSet)
     qDeleteAll(d->items);
     d->items.clear();
@@ -1705,6 +1710,10 @@ void PageView::notifyPageChanged(int pageNumber, int changedFlags)
     // only handle pixmap / highlight changes notifies
     if (changedFlags & DocumentObserver::Bookmark) {
         return;
+    }
+
+    if (d->annotator) {
+        d->annotator->pageChanged(pageNumber, changedFlags); // OkularInk
     }
 
     if (changedFlags & DocumentObserver::Annotations) {
@@ -4568,7 +4577,7 @@ void PageView::updateCursor(const QPoint p)
     if (d->annotator && d->annotator->active()) {
         hideLinkPreview();
         if (pageItem || d->annotator->annotating()) {
-            setCursor(d->annotator->cursor());
+            setCursor(d->annotator->cursor(pageItem)); // OkularInk
         } else {
             setCursor(Qt::ForbiddenCursor);
         }

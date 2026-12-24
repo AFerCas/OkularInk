@@ -205,6 +205,15 @@ double Page::height() const
     return d->m_height;
 }
 
+// OkularInk
+QSizeF Page::sizeInPoints() const
+{
+    const QSizeF dpi = d->m_doc ? d->m_doc->m_dpi : QSizeF(72, 72);
+    // width and height are swapped by a user rotation, the DPI axes with them
+    const bool swapped = d->m_rotation % 2;
+    return QSizeF(d->m_width * 72.0 / (swapped ? dpi.height() : dpi.width()), d->m_height * 72.0 / (swapped ? dpi.width() : dpi.height()));
+}
+
 double Page::ratio() const
 {
     return d->m_height / d->m_width;
