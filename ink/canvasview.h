@@ -84,7 +84,7 @@ public:
 Q_SIGNALS:
     void urlsDropped(const QList<QUrl> &urls);
     void selectionChanged();
-    /** The view itself went to the lasso, to show what was pasted. */
+    /** The view itself went to the lasso, to show what was pasted, or to the text tool. */
     void modeChanged(CanvasView::Mode mode);
     void zoomChanged(int percent);
     void contextMenuRequested(QPoint globalPos, QPointF pos);
@@ -138,6 +138,7 @@ private:
     void glide();
     void setScale(double scale, QPointF pan);
     void holdStill();
+    int holdTime() const;
     void hover(QPointF pos);
     void requestMenu(QPointF pos);
     void select(const QList<int> &strokes, const QList<int> &items);
@@ -189,6 +190,7 @@ private:
     QPointF m_dragDelta;
 
     QTimer m_holdTimer;
+    QRectF m_liveBox;
     QPointF m_holdPos; ///< widget coordinates
     qsizetype m_holdCount = 0; ///< samples when the pen came to rest
     QList<QList<Ink::Sample>> m_shape; ///< the clean shape, replaces the live stroke

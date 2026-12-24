@@ -62,16 +62,18 @@ QIcon colorIcon(const QColor &color)
     return QIcon(pixmap);
 }
 
-/** A wavy line of a given width in the colour of the text around it. */
-QIcon lineIcon(double width)
+/** A wavy line of a given width and colour, with a rim so that it shows on every toolbar. */
+QIcon lineIcon(double width, const QColor &color)
 {
     QPixmap pixmap(64, 64);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QGuiApplication::palette().color(QPalette::WindowText), width, Qt::SolidLine, Qt::RoundCap));
     QPainterPath path(QPointF(11, 40));
     path.cubicTo(QPointF(26, 4), QPointF(38, 60), QPointF(53, 24));
+    painter.setPen(QPen(QColor(0x90, 0x90, 0x90), width + 3, Qt::SolidLine, Qt::RoundCap));
+    painter.drawPath(path);
+    painter.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap));
     painter.drawPath(path);
     return QIcon(pixmap);
 }
@@ -139,8 +141,8 @@ CanvasPart::CanvasPart(QObject *parent)
     m_view->setSelectionBar(createSelectionBar());
     connect(m_view, &CanvasView::selectionChanged, this, &CanvasPart::updateTools);
     connect(m_view, &CanvasView::contextMenuRequested, this, &CanvasPart::slotMenu);
-    connect(m_view, &CanvasView::modeChanged, this, [this]() {
-        actionCollection()->action(QStringLiteral("canvas_lasso"))->setChecked(true);
+    connect(m_view, &CanvasView::modeChanged, this, [this](CanvasView::Mode mode) {
+        actionCollection()->action(mode == CanvasView::Mode::Text ? QStringLiteral("canvas_text") : QStringLiteral("canvas_lasso"))->setChecked(true);
         updateTools();
     });
     connect(m_view, &CanvasView::zoomChanged, this, [this](int percent) { m_zoomAction->setText(i18nc("zoom level", "%1 %", percent)); });
@@ -205,11 +207,11 @@ void CanvasPart::setupActions()
         return action;
     };
     m_selectionActions = {cut, copy};
-    QAction *duplicate = addSelectionAction("canvas_duplicate", i18n("Duplicate"), QIcon::fromTheme(QStringLiteral("edit-duplicate")), [this]() { m_view->duplicateSelection(); });
+    QAction *duplicate = addSelectionAction("canvas_duplicate", i18n("Duplicate"), themeIcon("okularink-duplicate", "edit-duplicate"), [this]() { m_view->duplicateSelection(); });
     ac->setDefaultShortcut(duplicate, QKeySequence(Qt::CTRL | Qt::Key_D));
     addSelectionAction("canvas_delete", i18n("Delete"), QIcon::fromTheme(QStringLiteral("edit-delete")), [this]() { m_view->deleteSelection(); });
-    addSelectionAction("canvas_thinner", i18n("Thinner"), lineIcon(3), [this]() { m_view->thickenSelection(1 / 1.25); });
-    addSelectionAction("canvas_thicker", i18n("Thicker"), lineIcon(10), [this]() { m_view->thickenSelection(1.25); });
+    addSelectionAction("canvas_thinner", i18n("Thinner"), themeIcon("okularink-thinner", "format-font-size-less"), [this]() { m_view->thickenSelection(1 / 1.25); });
+    addSelectionAction("canvas_thicker", i18n("Thicker"), themeIcon("okularink-thicker", "format-font-size-more"), [this]() { m_view->thickenSelection(1.25); });
     KStandardAction::zoomIn(this, SLOT(slotZoomIn()), ac);
     KStandardAction::zoomOut(this, SLOT(slotZoomOut()), ac);
     QAction *actualSize = KStandardAction::actualSize(this, SLOT(slotActualSize()), ac);
@@ -218,7 +220,7 @@ void CanvasPart::setupActions()
     fit->setIcon(QIcon::fromTheme(QStringLiteral("zoom-fit-best")));
     ac->setDefaultShortcut(fit, QKeySequence(Qt::CTRL | Qt::Key_9));
     connect(fit, &QAction::triggered, m_view, &CanvasView::zoomToFit);
-    m_zoomAction = new KActionMenu(QIcon::fromTheme(QStringLiteral("zoom")), i18nc("zoom level", "%1 %", 100), this);
+    m_zoomAction = new KActionMenu(i18nc("zoom level", "%1 %", 100), this);
     m_zoomAction->setPopupMode(QToolButton::InstantPopup);
     m_zoomAction->setToolTip(i18n("Zoom"));
     ac->addAction(QStringLiteral("canvas_zoom"), m_zoomAction);
@@ -261,7 +263,7 @@ void CanvasPart::setupActions()
     };
     addMode("canvas_text", i18n("Text"), themeIcon("draw-text", "insert-text"), CanvasView::Mode::Text);
     addMode("canvas_lasso", i18n("Lasso"), themeIcon("okularink-lasso", "edit-select"), CanvasView::Mode::Lasso);
-    addMode("canvas_space", i18n("Insert Space"), themeIcon("distribute-vertical-margin", "format-line-spacing-normal"), CanvasView::Mode::Space);
+    addMode("canvas_space", i18n("Insert Space"), themeIcon("okularink-space", "format-line-spacing-normal"), CanvasView::Mode::Space);
 
     m_eraserAction = new KActionMenu(themeIcon("okularink-eraser", "draw-eraser"), i18n("Eraser"), this);
     m_eraserAction->setPopupMode(QToolButton::MenuButtonPopup);
@@ -323,7 +325,7 @@ void CanvasPart::setupActions()
     m_colorAction->setPriority(QAction::LowPriority);
     connect(m_colorAction, &QAction::triggered, this, &CanvasPart::slotColor);
 
-    m_widthAction = new KActionMenu(lineIcon(6), i18n("Width"), this);
+    m_widthAction = new KActionMenu(i18n("Width"), this);
     m_widthAction->setPopupMode(QToolButton::InstantPopup);
     m_widthAction->setToolTip(i18n("Width"));
     m_widthAction->setPriority(QAction::LowPriority);
@@ -464,18 +466,18 @@ void CanvasPart::setupActions()
 QWidget *CanvasPart::createSelectionBar()
 {
     QFrame *bar = new QFrame;
-    bar->setFrameShape(QFrame::StyledPanel);
-    bar->setAutoFillBackground(true);
+    bar->setObjectName(QStringLiteral("selectionBar"));
+    bar->setStyleSheet(QStringLiteral("#selectionBar { background: palette(window); border: 1px solid palette(dark); border-radius: 6px; }"));
     QHBoxLayout *layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(4, 4, 4, 4);
-    layout->setSpacing(2);
+    layout->setContentsMargins(3, 2, 3, 2);
+    layout->setSpacing(0);
     const auto addButton = [bar, layout](QAction *action) {
         QToolButton *button = new QToolButton(bar);
         button->setDefaultAction(action);
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
-        button->setIconSize(QSize(22, 22));
+        button->setIconSize(QSize(20, 20));
         layout->addWidget(button);
         return button;
     };
@@ -484,7 +486,7 @@ QWidget *CanvasPart::createSelectionBar()
         addButton(action);
     }
     const KActionCollection *ac = actionCollection();
-    for (const char *name : {"canvas_thinner", "canvas_thicker", "edit_copy", "canvas_duplicate", "canvas_delete"}) {
+    for (const char *name : {"canvas_thinner", "canvas_thicker", "canvas_duplicate", "canvas_delete"}) {
         addButton(ac->action(QString::fromLatin1(name)));
     }
     QAction *more = new QAction(QIcon::fromTheme(QStringLiteral("overflow-menu")), i18n("More"), bar);
@@ -630,7 +632,9 @@ void CanvasPart::rebuildWidthMenu()
     const double current = text ? m_textSize : m_brushes.at(static_cast<int>(m_tool)).size;
     const QList<double> sizes = text ? QList<double> {9, 11, 14, 18, 24, 36, 48} : Ink::standardSizes(m_tool);
     m_widthAction->setText(i18nc("pen width or font size in points", "%1 pt", current));
-    m_widthAction->setToolTip(text ? i18n("Font Size") : i18n("Pen Width"));
+    m_widthAction->setToolTip(text ? i18n("Font Size: %1 pt", current) : i18n("Pen Width: %1 pt", current));
+    const QColor color = m_document->onPaper(m_brushes.at(static_cast<int>(m_tool)).color);
+    m_widthAction->setIcon(text ? QIcon::fromTheme(QStringLiteral("format-font-size-more")) : lineIcon(std::clamp(4 * current, 3.0, 26.0), color));
     for (const double size : sizes) {
         QAction *action = m_widthGroup->addAction(i18nc("pen width or font size in points", "%1 pt", size));
         action->setCheckable(true);

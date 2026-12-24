@@ -38,6 +38,7 @@ constexpr double FramePixels = 6.0; // the frame keeps this distance from the se
 constexpr double TapPixels = 5.0; // a drag shorter than this is a tap
 constexpr double HoldPixels = 3.5; // a resting pen trembles less than this
 constexpr int HoldTime = 500; // milliseconds
+constexpr double LetterSize = 45.0; // points
 constexpr int LiftAsPicture = 200; // elements
 constexpr double NewTextWidth = 240.0; // points
 const QColor Accent(0x1d, 0x76, 0xd2);
@@ -600,8 +601,8 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
         m_shape.clear();
         m_holdPos = pos;
         m_holdCount = 1;
-        // with the highlighter people often rest at the end of a line
-        m_holdTimer.start(m_brush.tool == Ink::Tool::Highlighter ? 2 * HoldTime : HoldTime);
+        m_liveBox = QRectF(at, QSizeF(0, 0));
+        m_holdTimer.start(holdTime());
     } else if (m_mode == Mode::Lasso) {
         m_handle = handleAt(at);
         if (m_handle >= 0 && m_handle < 4) {
@@ -650,10 +651,11 @@ void CanvasView::move(QPointF pos, double pressure)
             return; // already a clean shape
         }
         m_live.append(Ink::Sample {at, pressure});
+        m_liveBox.setCoords(std::min(m_liveBox.left(), at.x()), std::min(m_liveBox.top(), at.y()), std::max(m_liveBox.right(), at.x()), std::max(m_liveBox.bottom(), at.y()));
         if (QLineF(pos, m_holdPos).length() > HoldPixels) {
             m_holdPos = pos;
             m_holdCount = m_live.size();
-            m_holdTimer.start();
+            m_holdTimer.start(holdTime());
         }
         break;
     case Action::Erase:
@@ -688,6 +690,13 @@ void CanvasView::move(QPointF pos, double pressure)
     }
     m_last = pos;
     update();
+}
+
+/** An O or an l must not become a shape because someone thinks for a moment, and with the highlighter people rest at the end of a line. */
+int CanvasView::holdTime() const
+{
+    const bool letter = std::max(m_liveBox.width(), m_liveBox.height()) < LetterSize;
+    return letter || m_brush.tool == Ink::Tool::Highlighter ? 2 * HoldTime : HoldTime;
 }
 
 /** The pen rests at the end of a stroke: is it a shape? */
@@ -774,7 +783,16 @@ void CanvasView::release()
                 m_document->moveElements(strokes, items, delta);
             }
         } else if (tap) {
-            selectOnly(toContent(m_pressPos));
+            const QPointF at = toContent(m_pressPos);
+            const bool onText = strokes.isEmpty() && items.size() == 1 && m_document->items().at(items.constFirst()).type == CanvasItem::Type::Text && m_document->items().at(items.constFirst()).rect.contains(at);
+            if (onText) { // a second tap on a text is for changing it
+                clearSelection();
+                m_mode = Mode::Text;
+                Q_EMIT modeChanged(m_mode);
+                openEditor(at);
+            } else {
+                selectOnly(at);
+            }
         } else {
             m_document->moveElements(strokes, items, delta);
             select(strokes, items); // stays selected
@@ -901,8 +919,10 @@ void CanvasView::placeOverlays()
 {
     if (m_editor) {
         QFont font;
-        font.setPixelSize(std::max(1, int(std::lround(m_editSize * m_scale))));
-        if (m_editor->font().pixelSize() != font.pixelSize()) {
+        // in points because those may be fractions: it must wrap exactly as in layoutText()
+        font.setPointSizeF(std::max(1.0, m_editSize * m_scale * 72.0 / logicalDpiY()));
+        font.setHintingPreference(QFont::PreferNoHinting);
+        if (std::abs(m_editor->font().pointSizeF() - font.pointSizeF()) > 0.01) {
             m_editor->setFont(font);
             m_editor->document()->setDefaultFont(font);
         }

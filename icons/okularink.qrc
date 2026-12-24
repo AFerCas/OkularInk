@@ -9,6 +9,10 @@
         <file>okularink-highlighter.svg</file>
         <file>okularink-eraser.svg</file>
         <file>okularink-lasso.svg</file>
+        <file>okularink-space.svg</file>
+        <file>okularink-duplicate.svg</file>
+        <file>okularink-thinner.svg</file>
+        <file>okularink-thicker.svg</file>
         <file>okularink-note.svg</file>
     </qresource>
     <qresource prefix="/okularink">
