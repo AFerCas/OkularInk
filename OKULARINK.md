@@ -13,8 +13,11 @@ Ink annotations made by OkularInk have a unique name starting with `okularink-`.
 A second kind of tab in the shell: `CanvasPart` (a KParts::ReadWritePart that also implements KDocumentViewer and
 Okular::ViewerInterface). File `*.okink.json`, format as in the earlier companion app:
 `{"version":1,"title":str,"background":"plain|lined|grid|dots","strokes":[{"id","tool","color","opacity","size",
-"points":[[x,y,pressure]]}],"items":[{"id","type":"pdf","path","page","x","y","w","h"} | {"id","type":"image","data":"data:image/png;base64,..","x","y","w","h"}]}`.
-Unknown keys (such as `polys`) are ignored when reading. New notes go to `Documents/OkularInk`.
+"points":[[x,y,pressure]]}],"items":[{"id","type":"pdf","path","page","x","y","w","h"} | {"id","type":"image","data":"data:image/png;base64,..","x","y","w","h"} |
+{"id","type":"text","text","size","color","x","y","w","h"}]}`. Lengths and font sizes are points, the height of a text is computed.
+Unknown keys and items are written back unchanged (only `polys`, outlines computed from the points, are dropped).
+New notes go to `Documents/OkularInk`. A note that has a file saves itself (`CanvasPart::autosave`), but never over a file
+that another program changed. Every change goes through one `QUndoCommand` of `CanvasDocument`.
 
 ## Rules while writing
 - Nothing is compiled until the tower is available: use only Qt 6.12 / KF 6.33 / C++20 API you are certain of, check every

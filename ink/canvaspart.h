@@ -95,6 +95,7 @@ private:
     static KConfigGroup settings();
     void loadSettings();
     void saveSettings();
+    void savePaper(); ///< only when chosen, not from an old note that happens to be open
     void selectPen(Ink::Tool tool);
     /** For the selection if there is one, else for the text tool or the pen. */
     void applyColor(const QColor &color);

@@ -345,7 +345,7 @@ void CanvasPart::setupActions()
         connect(action, &QAction::triggered, this, [this, id]() {
             m_view->finishInteraction();
             m_document->setBackground(id);
-            saveSettings();
+            savePaper();
         });
         background->addAction(action);
     };
@@ -364,7 +364,7 @@ void CanvasPart::setupActions()
         connect(action, &QAction::triggered, this, [this, black]() {
             m_view->finishInteraction();
             m_document->setBlackPaper(black);
-            saveSettings();
+            savePaper();
         });
         background->addAction(action);
     }
@@ -558,6 +558,12 @@ void CanvasPart::saveSettings()
     group.writeEntry("Text Size", m_textSize);
     group.writeEntry("Eraser Size", m_eraserSize);
     group.writeEntry("Erase Whole Strokes", m_eraseWhole);
+    group.sync();
+}
+
+void CanvasPart::savePaper()
+{
+    KConfigGroup group = settings();
     group.writeEntry("Background", m_document->background());
     group.writeEntry("Black Paper", m_document->blackPaper());
     group.sync();

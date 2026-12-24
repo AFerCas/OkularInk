@@ -16,6 +16,8 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QStandardPaths>
+#include <QSignalSpy>
+#include <QTabletEvent>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextEdit>
@@ -49,6 +51,8 @@ private Q_SLOTS:
     void viewSelection();
     void viewTyping();
     void viewShape();
+    void viewTouch();
+    void viewPenButton();
     void autosave();
 
 private:
@@ -564,6 +568,60 @@ void CanvasTest::viewShape()
     document.undoStack()->undo();
     QCOMPARE(document.strokes().size(), 2);
     QVERIFY(document.strokes().at(1).samples.size() > 20); // as drawn
+}
+
+void CanvasTest::viewTouch()
+{
+    CanvasDocument document;
+    CanvasView view(&document);
+    view.resize(800, 600);
+    view.show();
+    QTest::qWait(2 * QGuiApplication::styleHints()->mouseDoubleClickInterval());
+    drag(&view, {{400, 300}, {440, 330}});
+    const QPointF before = document.strokes().at(0).samples.first().pos;
+    std::unique_ptr<QPointingDevice> device(QTest::createTouchDevice());
+    QTest::touchEvent(&view, device.get()).press(0, QPoint(300, 200)).press(1, QPoint(400, 200));
+    for (int i = 1; i <= 20; ++i) {
+        QTest::qWait(8);
+        QTest::touchEvent(&view, device.get()).move(0, QPoint(300, 200 + 10 * i)).move(1, QPoint(400, 200 + 10 * i));
+    }
+    QTest::touchEvent(&view, device.get()).release(0, QPoint(300, 400)).release(1, QPoint(400, 400));
+    QTest::qWait(2000); // runs out
+    drag(&view, {{400, 300}, {440, 330}});
+    QCOMPARE(document.strokes().size(), 2); // fingers do not draw
+    const QPointF moved = before - document.strokes().at(1).samples.first().pos;
+    QVERIFY(std::abs(moved.x()) < 1);
+    QVERIFY2(moved.y() > 155 && moved.y() < 600, qPrintable(QString::number(moved.y())));
+    QTest::qWait(300);
+    drag(&view, {{400, 300}, {440, 330}});
+    QCOMPARE(document.strokes().at(2).samples.first().pos, document.strokes().at(1).samples.first().pos); // it stands still
+}
+
+void CanvasTest::viewPenButton()
+{
+    CanvasDocument document;
+    CanvasView view(&document);
+    view.resize(800, 600);
+    view.show();
+    QTest::qWait(2 * QGuiApplication::styleHints()->mouseDoubleClickInterval());
+    QSignalSpy menu(&view, &CanvasView::contextMenuRequested);
+    const QPointingDevice pen(QStringLiteral("pen"), 7, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen, QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 2);
+    const auto send = [&view, &pen](QEvent::Type type, QPointF pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QTabletEvent event(type, &pen, pos, view.mapToGlobal(pos), 0.7, 0, 0, 0, 0, 0, Qt::NoModifier, button, buttons);
+        QCoreApplication::sendEvent(&view, &event);
+    };
+    send(QEvent::TabletPress, QPointF(300, 300), Qt::LeftButton, Qt::LeftButton);
+    for (int i = 0; i < 20; ++i) {
+        send(QEvent::TabletMove, QPointF(300 + 5 * i, 300 + i % 4), Qt::NoButton, Qt::LeftButton);
+    }
+    send(QEvent::TabletRelease, QPointF(395, 303), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(document.strokes().size(), 1);
+    view.setMode(CanvasView::Mode::Lasso);
+    send(QEvent::TabletPress, QPointF(350, 301), Qt::RightButton, Qt::RightButton);
+    send(QEvent::TabletRelease, QPointF(350, 301), Qt::RightButton, Qt::NoButton);
+    QTRY_COMPARE(menu.count(), 1);
+    QVERIFY(view.hasSelection()); // what lies under the pen
+    QCOMPARE(document.strokes().size(), 1);
 }
 
 void CanvasTest::autosave()
