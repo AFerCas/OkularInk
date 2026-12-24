@@ -15,6 +15,8 @@ RUN pacman -Syu --noconfirm --needed \
     mingw-w64-gcc mingw-w64-binutils mingw-w64-headers mingw-w64-crt \
     xorg-server-xvfb xorg-xauth openbox xdotool dbus imagemagick ttf-dejavu
 RUN pacman -Q qt6-base kio poppler-qt6 mingw-w64-gcc
-# the image runs as the calling user (docker run --user), the sysroot has to be writable for it
-RUN mkdir -m 777 /ucrt64
+# Windows on ARM64: Clang with the runtime libraries of MSYS2 (sysroot.py makes /clangarm64/clang-runtime)
+RUN pacman -S --noconfirm --needed clang lld llvm && ln -s /clangarm64/clang-runtime "$(clang -print-resource-dir)/lib/windows"
+# the image runs as the calling user (docker run --user), the sysroots have to be writable for it
+RUN mkdir -m 777 /ucrt64 /clangarm64
 ENV LANG=C.UTF-8 HOME=/tmp

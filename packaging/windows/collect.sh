@@ -191,7 +191,7 @@ copy_dir "$SYSROOT/share/licenses" "$OUT/licenses/third-party"
 cat >"$OUT/licenses/NOTICE.txt" <<'NOTICE'
 OkularInk is an unofficial fork based on Okular 26.12.0 (https://okular.kde.org). It is not made or supported by KDE.
 OkularInk is licensed under the GNU General Public License; the licence texts are in the folder "okularink".
-The licences of the bundled libraries are in the folder "third-party". The libraries are unmodified MSYS2 ucrt64 packages (https://packages.msys2.org).
+The licences of the bundled libraries are in the folder "third-party". The libraries are unmodified MSYS2 packages (https://packages.msys2.org).
 When you pass this folder on, you also have to offer the corresponding source code.
 NOTICE
 

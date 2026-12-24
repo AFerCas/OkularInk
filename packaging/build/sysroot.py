@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 OkularInk
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Downloads the MSYS2 ucrt64 packages OkularInk needs, with all dependencies, and unpacks them.
+"""Downloads the MSYS2 packages OkularInk needs, with all dependencies, and unpacks them.
 
-    sysroot.py <download-folder>
+    sysroot.py <arm64|x86_64> <download-folder> [--list]
 
-Unpacks to /ucrt64, because the CMake files of the packages contain that path.
+Unpacks to /clangarm64 or /ucrt64, because the CMake files of the packages contain that path.
 Every file is checked against the SHA-256 in the repository index.
 """
 import concurrent.futures
@@ -19,16 +19,23 @@ import sys
 import tarfile
 import urllib.request
 
-REPO = "https://mirror.msys2.org/mingw/ucrt64/"
-PREFIX = "mingw-w64-ucrt-x86_64-"
+ARM = sys.argv[1] == "arm64"
+ENVIRONMENT, PREFIX = {"arm64": ("clangarm64", "mingw-w64-clang-aarch64-"), "x86_64": ("ucrt64", "mingw-w64-ucrt-x86_64-")}[sys.argv[1]]
+REPO = f"https://mirror.msys2.org/mingw/{ENVIRONMENT}/"
 WANTED = """okular breeze breeze-icons hicolor-icon-theme shared-mime-info fontconfig poppler-data
 qt6-base qt6-svg qt6-declarative qt6-speech qt6-multimedia qt6-translations qt6-imageformats
 karchive kbookmarks kcolorscheme kcompletion kconfig kconfigwidgets kcoreaddons ki18n kiconthemes kio
 kitemviews kparts ktextwidgets kwidgetsaddons kwindowsystem kxmlgui threadweaver purpose phonon
 poppler-qt6 libspectre djvulibre ebook-tools discount libkexiv2 kdegraphics-mobipocket freetype libtiff
-zlib gcc-libs libwinpthread""".split()
-# the cross compiler of the image brings its own; a second set of system headers would get in the way
-SKIP = {"gcc", "cc", "headers", "headers-git", "crt", "crt-git", "binutils", "winpthreads", "python"}
+zlib libwinpthread""".split()
+if ARM:
+    # Clang of the image has no Windows headers or runtime libraries of its own
+    WANTED += ["headers", "crt", "winpthreads", "libc++", "libunwind", "compiler-rt"]
+    SKIP = {"clang", "cc", "llvm", "lld", "python"}
+else:
+    WANTED += ["gcc-libs"]
+    # the cross compiler of the image brings its own; a second set of system headers would get in the way
+    SKIP = {"gcc", "cc", "headers", "headers-git", "crt", "crt-git", "binutils", "winpthreads", "python"}
 
 
 def read_index(data):
@@ -76,9 +83,9 @@ def link_both_spellings(include):
 
 
 def main():
-    folder = pathlib.Path(sys.argv[1])
+    folder = pathlib.Path(sys.argv[2])
     folder.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(REPO + "ucrt64.db", timeout=60) as response:
+    with urllib.request.urlopen(REPO + f"{ENVIRONMENT}.db", timeout=60) as response:
         packages, provides = read_index(response.read())
 
     chosen, missing = {}, []
@@ -102,11 +109,14 @@ def main():
         return
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         paths = list(pool.map(lambda f: fetch(folder, f), chosen.values()))
-    # .PKGINFO and the like and pacman's hooks in usr stay out; some packages only have dependencies and hold no ucrt64 folder
+    # .PKGINFO and the like and pacman's hooks in usr stay out; some packages only have dependencies and hold no files
     for path in paths:
         subprocess.run(["tar", "--zstd", "--no-same-owner", "--no-overwrite-dir", "--anchored", "--exclude=.[A-Z]*", "--exclude=usr", "-xf", path, "-C", "/"], check=True)
-    link_both_spellings(pathlib.Path("/ucrt64/include"))
-    print("unpacked to /ucrt64")
+    root = pathlib.Path("/", ENVIRONMENT)
+    link_both_spellings(root / "include")
+    if ARM and not (root / "clang-runtime").exists():
+        (root / "clang-runtime").symlink_to(next(root.glob("lib/clang/*/lib/windows")).relative_to(root))
+    print(f"unpacked to {root}")
 
 
 main()
