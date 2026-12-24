@@ -9,6 +9,7 @@
 
 #include <QByteArray>
 #include <QCache>
+#include <QFont>
 #include <QImage>
 #include <QJsonObject>
 #include <QList>
@@ -130,6 +131,8 @@ public:
     void addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect);
     void setText(int index, const QString &text, double fontSize, const QColor &color);
     void setTextWidth(int index, double width);
+    /** The font text is laid out with, before it is scaled to its size. */
+    static QFont layoutFont();
     static double textHeight(const QString &text, double fontSize, double width);
 
     /** Moves everything whose middle is below @p y. */

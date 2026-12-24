@@ -82,12 +82,9 @@ constexpr int LayoutPixels = 100; // text is laid out at this size and scaled, s
 /** Lays out text in a box of @p width points and returns its height. Paints it if there is a painter. */
 double layoutText(const QString &text, double fontSize, double width, QPainter *painter, QPointF topLeft)
 {
-    QFont font;
-    font.setPixelSize(LayoutPixels);
-    font.setHintingPreference(QFont::PreferNoHinting);
     QString content = text;
     content.replace(QLatin1Char('\n'), QChar(QChar::LineSeparator));
-    QTextLayout layout(content, font);
+    QTextLayout layout(content, CanvasDocument::layoutFont());
     QTextOption option;
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     layout.setTextOption(option);
@@ -736,6 +733,14 @@ bool CanvasDocument::pasteElements(const QByteArray &data, QPointF centre, QList
             Q_EMIT changed();
         });
     return true;
+}
+
+QFont CanvasDocument::layoutFont()
+{
+    QFont font;
+    font.setPixelSize(LayoutPixels);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
 }
 
 double CanvasDocument::textHeight(const QString &text, double fontSize, double width)

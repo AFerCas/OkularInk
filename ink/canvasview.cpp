@@ -848,6 +848,7 @@ void CanvasView::openEditor(QPointF at)
     m_editor->setAttribute(Qt::WA_NoMousePropagation);
     m_editor->document()->setDocumentMargin(0);
     m_editor->document()->setUseDesignMetrics(true); // like the large font of layoutText()
+    m_editor->setLineWrapMode(QTextEdit::FixedPixelWidth);
     m_editor->setPlainText(text);
     m_editor->moveCursor(QTextCursor::End);
     m_editor->installEventFilter(this);
@@ -927,11 +928,17 @@ void CanvasView::placeOverlays()
             m_editor->setFont(font);
             m_editor->document()->setDefaultFont(font);
         }
-        // the frame and the cursor take room from the text
-        const int extra = m_editor->width() - m_editor->viewport()->width() + m_editor->cursorWidth();
+        // letters of this size are up to some percent wider or narrower than scaled ones: with the
+        // width corrected by that, the lines break where they will break on the paper
+        const QString sample = QStringLiteral("The quick brown fox jumps over the lazy dog, 0123456789");
+        const double wanted = QFontMetricsF(CanvasDocument::layoutFont()).horizontalAdvance(sample) * m_editSize * m_scale / CanvasDocument::layoutFont().pixelSize();
+        const int width = std::max(1, qRound(m_editRect.width() * m_scale * QFontMetricsF(m_editor->font()).horizontalAdvance(sample) / wanted));
+        if (m_editor->lineWrapColumnOrWidth() != width) {
+            m_editor->setLineWrapColumnOrWidth(width);
+        }
         const double height = std::max(m_editor->document()->size().height(), QFontMetricsF(font).height());
-        const QRectF rect(m_editRect.topLeft() * m_scale + m_pan, QSizeF(m_editRect.width() * m_scale, height));
-        const QRect geometry(qFloor(rect.left()) - 1, qFloor(rect.top()) - 1, qCeil(rect.width()) + extra, qCeil(rect.height()) + 3);
+        const QPointF corner = m_editRect.topLeft() * m_scale + m_pan;
+        const QRect geometry(qFloor(corner.x()) - 1, qFloor(corner.y()) - 1, width + 4, qCeil(height) + 3);
         if (m_editor->geometry() != geometry) {
             m_editor->setGeometry(geometry);
         }
