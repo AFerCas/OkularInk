@@ -203,6 +203,20 @@ private Q_SLOTS:
         }
     }
 
+    void pencilHasNoHoles()
+    {
+        const Ink::Brush brush = Ink::defaultBrush(Ink::Tool::Pencil);
+        const QRectF area(0, 0, 80, 40);
+        for (const double pressure : {0.1, 0.5, 0.9}) {
+            const QImage image = render(Ink::makeLanes(brush, straight(60, pressure)), area);
+            for (double x = 11; x <= 69; x += 0.5) {
+                const Column c = column(image, area, x);
+                QVERIFY2(c.width - c.filled < 0.1, qPrintable(QString::number(x)));
+                QVERIFY2(c.width > 0.5 * brush.size, qPrintable(QString::number(c.width)));
+            }
+        }
+    }
+
     void roundEnds()
     {
         Ink::Brush brush = Ink::defaultBrush(Ink::Tool::Marker);

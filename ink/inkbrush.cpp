@@ -409,36 +409,32 @@ std::vector<Node> resample(const std::vector<Node> &pts, double step)
     return out;
 }
 
-/** Graphite grain: lanes with gaps, more of them the lighter the pressure, slightly uneven. */
-void addPencilRun(Lanes &lanes, const std::vector<Node> &run, double size, quint32 seed, quint32 &index)
+/** Graphite: a solid core, only the two edges are a little rough, more so the lighter the pressure. */
+void addPencilRun(Lanes &lanes, const std::vector<Node> &run, double size, quint32 seed, quint32 &index, bool roundStart, bool roundEnd)
 {
-    const std::vector<Node> s = resample(run, 1.2);
-    const int n = int(s.size());
-    if (n < 2) {
-        return;
-    }
     const double pen = lanes.penWidth;
-    const int count = laneCount(widthAt(Tool::Pencil, size, 1.0), pen);
+    std::vector<double> core;
+    for (const Node &node : run) {
+        core.push_back(std::max(pen, widthAt(Tool::Pencil, size, node.pr) - pen));
+    }
+    addRun(lanes, run, core, laneCount(*std::max_element(core.begin(), core.end()), pen), roundStart, roundEnd);
+
+    const std::vector<Node> s = resample(run, 0.7);
+    const int n = int(s.size());
     const std::vector<QPointF> t = tangents(s);
-    for (int lane = 0; lane < count; ++lane) {
-        const double f = laneFraction(lane, count);
-        const bool inner = std::abs(f) < 0.6;
-        const auto at = [&](int i) {
-            const double w = widthAt(Tool::Pencil, size, s[i].pr);
-            const double jitter = (noise(seed, index + i, lane + 11) - 0.5) * 0.35 * pen;
-            const double o = f * std::max(0.0, (w - pen) / 2) + jitter;
-            return s[i].p + QPointF(-t[i].y(), t[i].x()) * o;
-        };
+    for (const int side : {-1, 1}) {
         QPolygonF piece;
         for (int i = 0; i < n - 1; ++i) {
             const double p = (s[i].pr + s[i + 1].pr) / 2;
-            const double cover = inner ? 0.68 + 0.3 * p : 0.4 + 0.5 * p;
-            const bool always = lane == count / 2 && (i == 0 || i == n - 2);
-            if (!always && noise(seed, index + i, lane + 1) > cover) {
+            if (noise(seed, index + i, side + 2) > 0.72 + 0.25 * p) {
                 addPiece(lanes.paths, piece);
                 piece = QPolygonF();
                 continue;
             }
+            const auto at = [&](int k) {
+                const double jitter = (noise(seed, index + k, side + 12) - 0.5) * 0.2 * pen;
+                return s[k].p + QPointF(-t[k].y(), t[k].x()) * (side * std::max(0.0, (widthAt(Tool::Pencil, size, s[k].pr) - pen) / 2) + jitter);
+            };
             if (piece.isEmpty()) {
                 piece.append(at(i));
             }
@@ -453,7 +449,6 @@ void addPencilRun(Lanes &lanes, const std::vector<Node> &run, double size, quint
     }
     index += quint32(n);
 }
-
 /** The single highlighter lane: sharp turns become a few gentle ones, so no join folds or spikes. */
 QPolygonF highlighterPath(const std::vector<Node> &line)
 {
@@ -770,7 +765,7 @@ Lanes makeLanes(const Brush &brush, const QList<Sample> &samples)
         }
         const std::vector<Node> run(line.begin() + start, line.begin() + i + 1);
         if (tool == Tool::Pencil) {
-            addPencilRun(lanes, run, size, seed, grainIndex);
+            addPencilRun(lanes, run, size, seed, grainIndex, true, true);
         } else {
             const std::vector<double> runWidths(w.begin() + start, w.begin() + i + 1);
             // the fountain pen tapers at the two ends of the stroke, corners in between are round
