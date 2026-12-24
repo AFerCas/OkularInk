@@ -171,8 +171,9 @@ void CanvasTest::eraser()
     QCOMPARE(document.strokes().at(0).id, id);
     QVERIFY(document.strokes().at(1).id != id);
     QCOMPARE(document.strokes().at(0).samples.first().pos, QPointF(10, 10));
-    QVERIFY(document.strokes().at(0).bounds.right() <= 57.1);
-    QVERIFY(document.strokes().at(1).bounds.left() >= 62.9);
+    // the bounds include a margin of half a lane
+    QVERIFY(document.strokes().at(0).bounds.right() <= 57.5);
+    QVERIFY(document.strokes().at(1).bounds.left() >= 62.5);
     QCOMPARE(document.strokes().at(4).samples.size(), 2); // the third line is untouched
 
     document.undoStack()->undo(); // one step brings everything back
