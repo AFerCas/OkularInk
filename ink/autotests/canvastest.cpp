@@ -157,7 +157,11 @@ void CanvasTest::unknownKeys()
     QVERIFY(root.value(QLatin1String("future")).toBool());
     const QJsonObject stroke = root.value(QLatin1String("strokes")).toArray().at(0).toObject();
     QCOMPARE(stroke.value(QLatin1String("mood")).toString(), QStringLiteral("good"));
-    QVERIFY(!stroke.contains(QLatin1String("polys"))); // computed from the points by the companion app
+    // outlines the companion app computed from the points: only right as long as the points are the same
+    QVERIFY(stroke.contains(QLatin1String("polys")));
+    document.moveElements({0}, {}, QPointF(1, 1));
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    QVERIFY(!QJsonDocument::fromJson(readAll(path)).object().value(QLatin1String("strokes")).toArray().at(0).toObject().contains(QLatin1String("polys")));
 }
 
 void CanvasTest::undoRedo()
@@ -770,7 +774,8 @@ void CanvasTest::viewRotate()
     QPoint handle;
     for (int y = 0; y < 60 && handle.isNull(); ++y) {
         const QPoint at = middle.toPoint() - QPoint(0, y);
-        QTest::mouseMove(&view, at);
+        QMouseEvent hover(QEvent::MouseMove, QPointF(at), view.mapToGlobal(QPointF(at)), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &hover);
         if (view.cursor().shape() == Qt::PointingHandCursor) {
             handle = at - QPoint(0, 4);
         }
@@ -859,7 +864,7 @@ void CanvasTest::viewBar()
         QVERIFY(!covered.intersects(stroke.bounds));
     }
     drag(&view, {on, on + QPoint(20, 20), on + QPoint(40, 40)}, false);
-    QVERIFY(!bar->isVisible());
+    QTRY_VERIFY(!bar->isVisible());
     QTest::mouseRelease(&view, Qt::LeftButton, {}, on + QPoint(40, 40));
     QTRY_VERIFY(bar->isVisible());
 }
