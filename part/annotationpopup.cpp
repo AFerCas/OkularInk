@@ -22,6 +22,7 @@
 #include "core/document.h"
 #include "core/page.h"
 #include "gui/guiutils.h"
+#include "notelink.h" // OkularInk
 #include "okmenutitle.h"
 
 #include <KIO/JobUiDelegateFactory>
@@ -127,7 +128,9 @@ void AnnotationPopup::addActionsToMenu(QMenu *menu)
 
         menu->addAction(new OKMenuTitle(menu, i18ncp("Menu title", "Annotation", "%1 Annotations", mAnnotations.count())));
 
-        action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), i18n("&Open Pop-up Note"));
+        // OkularInk
+        const bool isNoteLink = NoteLink::isLink(pair.annotation->contents());
+        action = menu->addAction(QIcon::fromTheme(QStringLiteral("comment")), isNoteLink ? i18n("&Open Handwritten Note") : i18n("&Open Pop-up Note"));
         action->setEnabled(onlyOne);
         connect(action, &QAction::triggered, menu, [this, pair] { doOpenAnnotationWindow(pair); });
 

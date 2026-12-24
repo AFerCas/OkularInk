@@ -482,6 +482,9 @@ private:
 private Q_SLOTS:
     void slotAccessibilityPreferences();
     void slotAnnotationPreferences();
+    // OkularInk
+    void addHandwrittenNote(int pageNumber, const Okular::NormalizedPoint &point);
+    void openHandwrittenNote(const QString &contents);
     void slotHandleActivatedSourceReference(const QString &absFileName, int line, int col, bool *handled);
 };
 

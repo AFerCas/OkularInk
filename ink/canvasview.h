@@ -46,6 +46,7 @@ protected:
     bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void tabletEvent(QTabletEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -108,6 +109,8 @@ private:
     bool m_space = false;
     Qt::MouseButton m_button = Qt::NoButton;
     QElapsedTimer m_tabletTime;
+    QElapsedTimer m_shownTime;
+    QPoint m_shownPos; ///< where the pointer was then, global
 
     qsizetype m_touchCount = 0;
     QPointF m_touchCentre;

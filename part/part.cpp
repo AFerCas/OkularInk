@@ -55,6 +55,7 @@
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QTimer>
+#include <QUuid> // OkularInk
 #include <QWidgetAction>
 
 #include <KAboutPluginDialog>
@@ -114,6 +115,7 @@
 #include "gui/signatureguiutils.h"
 #include "layers.h"
 #include "minibar.h"
+#include "notelink.h" // OkularInk
 #include "okmenutitle.h"
 #include "pagesizelabel.h"
 #include "pageview.h"
@@ -488,6 +490,9 @@ Part::Part(QObject *parent, const QVariantList &args)
     QMetaObject::invokeMethod(m_pageView, "setFocus", Qt::QueuedConnection); // usability setting
     //    m_splitter->setFocusProxy(m_pageView);
     connect(m_pageView.data(), &PageView::rightClick, this, &Part::slotShowMenu);
+    // OkularInk
+    connect(m_pageView.data(), &PageView::handwrittenNotePlaced, this, &Part::addHandwrittenNote);
+    connect(m_pageView.data(), &PageView::handwrittenNoteActivated, this, &Part::openHandwrittenNote);
     connect(m_pageView, &PageView::triggerSearch, this, [this](const QString &searchText) {
         m_findBar->startSearch(searchText);
         slotShowFindBar();
@@ -3183,6 +3188,78 @@ void Part::slotShowMenu(const Okular::Page *page, const QPoint point)
     showMenu(page, point);
 }
 
+// OkularInk
+void Part::addHandwrittenNote(int pageNumber, const Okular::NormalizedPoint &point)
+{
+    const Okular::Page *page = m_document->page(pageNumber);
+    if (!page || !m_document->isAllowed(Okular::AllowNotes)) {
+        return;
+    }
+    const QString path = url().isLocalFile() ? url().toLocalFile() : QString();
+    if (!QFileInfo(path).isFile()) {
+        KMessageBox::error(widget(), i18n("The note is saved in a folder beside this document. Please save the document on this computer first."));
+        return;
+    }
+    QString error;
+    const QString relativePath = NoteLink::create(path, &error);
+    if (relativePath.isEmpty()) {
+        KMessageBox::error(widget(), i18n("Could not create the note beside this document: %1", error));
+        return;
+    }
+
+    // as large as a pop-up note, and completely on the page
+    const double width = 0.03;
+    const double height = width * page->width() / page->height();
+    const double left = qBound(0.0, point.x, 1.0 - width);
+    const double top = qBound(0.0, point.y, 1.0 - height);
+    // annotations are stored for the page as it is without rotation
+    const auto stored = [page](double x, double y) {
+        switch (page->rotation()) {
+        case Okular::Rotation90:
+            return QPointF(y, 1 - x);
+        case Okular::Rotation180:
+            return QPointF(1 - x, 1 - y);
+        case Okular::Rotation270:
+            return QPointF(1 - y, x);
+        default:
+            return QPointF(x, y);
+        }
+    };
+    const QRectF rect = QRectF(stored(left, top), stored(left + width, top + height)).normalized();
+
+    Okular::TextAnnotation *annotation = new Okular::TextAnnotation();
+    annotation->setUniqueName(QStringLiteral("okularink-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    annotation->setTextType(Okular::TextAnnotation::Linked);
+    annotation->setTextIcon(QStringLiteral("Note"));
+    annotation->setBoundingRectangle(Okular::NormalizedRect(rect.left(), rect.top(), rect.right(), rect.bottom()));
+    annotation->setContents(NoteLink::contents(i18n("Handwritten note"), relativePath));
+    annotation->window().setSummary(i18n("Handwritten note"));
+    annotation->style().setColor(QColor(0xff, 0xd5, 0x4f));
+    annotation->setAuthor(Okular::Settings::identityAuthor());
+    annotation->setCreationDate(QDateTime::currentDateTime());
+    annotation->setModificationDate(QDateTime::currentDateTime());
+    const QString contents = annotation->contents();
+    m_document->addPageAnnotation(pageNumber, annotation);
+
+    openHandwrittenNote(contents);
+}
+
+void Part::openHandwrittenNote(const QString &contents)
+{
+    QString file;
+    switch (NoteLink::resolve(url().isLocalFile() ? url().toLocalFile() : QString(), contents, &file)) {
+    case NoteLink::Status::Ok:
+        Q_EMIT urlsDropped({QUrl::fromLocalFile(file)}); // the shell opens it in a tab, or shows the tab it is in
+        break;
+    case NoteLink::Status::Missing:
+        KMessageBox::error(widget(), i18n("The handwritten note was not found:\n%1\n\nIt belongs in a folder beside this document. If the document was moved, move that folder with it.", QDir::toNativeSeparators(file)));
+        break;
+    default:
+        KMessageBox::error(widget(), i18n("This note is not opened, because it is not in the folder of this document."));
+        break;
+    }
+}
+
 void Part::showMenu(const Okular::Page *page, const QPoint point, const QString &bookmarkTitle, const Okular::DocumentViewport &vp, bool showTOCActions)
 {
     if (m_embedMode == PrintPreviewMode) {
@@ -3212,6 +3289,8 @@ void Part::showMenu(const Okular::Page *page, const QPoint point, const QString 
     const QAction *removeBookmark = nullptr;
     const QAction *fitPageWidth = nullptr;
     const QAction *pasteAnnotation = nullptr;
+    const QAction *addNote = nullptr; // OkularInk
+    Okular::NormalizedPoint notePoint;
     bool hasPastePoint = false;
     Okular::NormalizedPoint pastePoint;
     if (page) {
@@ -3232,6 +3311,11 @@ void Part::showMenu(const Okular::Page *page, const QPoint point, const QString 
             int targetPageNumber = -1;
             hasPastePoint = m_pageView->mapGlobalPosToPagePoint(point, &targetPageNumber, &pastePoint) && targetPageNumber == page->number();
             pasteAnnotation = popup.addAction(QIcon::fromTheme(QStringLiteral("edit-paste")), i18n("Paste Annotation"));
+        }
+        // OkularInk: not in the menu of a thumbnail
+        int notePage = -1;
+        if (m_document->isAllowed(Okular::AllowNotes) && m_pageView->mapGlobalPosToPagePoint(point, &notePage, &notePoint) && notePage == page->number()) {
+            addNote = popup.addAction(QIcon::fromTheme(QStringLiteral("journal-new"), QIcon::fromTheme(QStringLiteral("document-new"))), i18n("Add Handwritten Note Here"));
         }
         popup.addAction(m_prevBookmark);
         popup.addAction(m_nextBookmark);
@@ -3273,6 +3357,8 @@ void Part::showMenu(const Okular::Page *page, const QPoint point, const QString 
                 }
             } else if (res == fitPageWidth) {
                 m_pageView->fitPageWidth(page->number());
+            } else if (res == addNote) { // OkularInk
+                addHandwrittenNote(page->number(), notePoint);
             } else if (res == pasteAnnotation) {
                 AnnotationPopup annotPopup(m_document, AnnotationPopup::SingleAnnotationMode, widget());
                 annotPopup.pasteAnnotationToPage(page->number(), hasPastePoint ? &pastePoint : nullptr);

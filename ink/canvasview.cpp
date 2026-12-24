@@ -17,6 +17,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointingDevice>
+#include <QStyleHints>
 #include <QTabletEvent>
 #include <QTouchEvent>
 #include <QWheelEvent>
@@ -181,6 +182,11 @@ QRectF CanvasView::resizeHandle(const QRectF &itemRect) const
 void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
 {
     finishInteraction();
+    // the second half of a double click on the note's symbol in a document must not draw
+    if (m_shownTime.isValid() && m_shownTime.elapsed() < QGuiApplication::styleHints()->mouseDoubleClickInterval()
+        && (mapToGlobal(pos) - m_shownPos).manhattanLength() < 2 * QGuiApplication::styleHints()->startDragDistance()) {
+        return;
+    }
     m_last = pos;
     const QPointF at = toContent(pos);
     m_dragStart = at;
@@ -464,6 +470,13 @@ void CanvasView::paintEvent(QPaintEvent *)
             painter.fillRect(resizeHandle(rect), outline.color());
         }
     }
+}
+
+void CanvasView::showEvent(QShowEvent *event)
+{
+    m_shownTime.start();
+    m_shownPos = QCursor::pos();
+    QWidget::showEvent(event);
 }
 
 void CanvasView::resizeEvent(QResizeEvent *event)

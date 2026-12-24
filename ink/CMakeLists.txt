@@ -1,6 +1,6 @@
 # OkularInk: pens (used by the part and the shell) and the notes canvas (used by the shell)
 
-add_library(okularinkbrush STATIC inkbrush.cpp)
+add_library(okularinkbrush STATIC inkbrush.cpp notelink.cpp)
 set_target_properties(okularinkbrush PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(okularinkbrush PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(okularinkbrush PUBLIC Qt6::Core Qt6::Gui)

@@ -80,6 +80,7 @@
 #include "gui/pagepainter.h"
 #include "gui/priorities.h"
 #include "okmenutitle.h"
+#include "notelink.h" // OkularInk
 #include "pageviewannotator.h"
 #include "pageviewmouseannotation.h"
 #include "pageviewutils.h"
@@ -429,6 +430,9 @@ public:
     QActionGroup *mouseModeActionGroup = nullptr;
     ToggleActionMenu *aMouseModeMenu = nullptr;
     QAction *aFitWindowToPage = nullptr;
+    // OkularInk: checked while the next click places a handwritten note
+    QAction *aHandwrittenNote = nullptr;
+    bool placingPressed = false;
 
     int setting_viewCols = 0;
     bool rtl_Mode = false;
@@ -1041,6 +1045,51 @@ void PageView::setupActions(KActionCollection *ac)
     connect(d->annotator, &PageViewAnnotator::toolActive, d->mouseAnnotation, &MouseAnnotation::reset);
     connect(d->annotator, &PageViewAnnotator::requestOpenNewlySignedFile, this, &PageView::requestOpenNewlySignedFile);
     d->annotator->setupActions(ac);
+
+    // OkularInk
+    d->aHandwrittenNote = new QAction(QIcon::fromTheme(QStringLiteral("journal-new"), QIcon::fromTheme(QStringLiteral("document-new"))), i18nc("@action:intoolbar", "Handwritten Note"), this);
+    d->aHandwrittenNote->setToolTip(i18nc("@info:tooltip", "Put a handwritten note on the page"));
+    d->aHandwrittenNote->setCheckable(true);
+    d->aHandwrittenNote->setEnabled(false);
+    ac->addAction(QStringLiteral("annotation_handwritten_note"), d->aHandwrittenNote);
+    ac->setDefaultShortcut(d->aHandwrittenNote, QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N));
+    connect(d->aHandwrittenNote, &QAction::toggled, this, [this](bool on) {
+        d->placingPressed = false;
+        if (on) {
+            d->annotator->detachAnnotation();
+            setFocus();
+            displayMessage(i18n("Click where the handwritten note belongs"), QString(), PageViewMessage::Annotation);
+        } else {
+            displayMessage(QString());
+        }
+        updateCursor();
+    });
+    const auto cancelPlacing = [this](bool selected) {
+        if (selected) {
+            d->aHandwrittenNote->setChecked(false);
+        }
+    };
+    connect(d->annotator, &PageViewAnnotator::toolActive, this, cancelPlacing);
+    connect(d->mouseModeActionGroup, &QActionGroup::triggered, this, [cancelPlacing]() { cancelPlacing(true); });
+}
+
+// OkularInk
+bool PageView::placingHandwrittenNote() const
+{
+    return d->aHandwrittenNote && d->aHandwrittenNote->isChecked();
+}
+
+bool PageView::openHandwrittenNoteAt(const PageViewItem *item, const QPoint pos)
+{
+    const QRect &rect = item->uncroppedGeometry();
+    const Okular::ObjectRect *object = item->page()->objectRect(Okular::ObjectRect::OAnnotation, item->absToPageX(pos.x()), item->absToPageY(pos.y()), rect.width(), rect.height());
+    const Okular::Annotation *annotation = object ? static_cast<const Okular::AnnotationObjectRect *>(object)->annotation() : nullptr;
+    if (!annotation || annotation->subType() != Okular::Annotation::AText || !NoteLink::isLink(annotation->contents())) {
+        return false;
+    }
+    // not from within the mouse event: this shows another tab
+    QTimer::singleShot(0, this, [this, contents = annotation->contents()]() { Q_EMIT handwrittenNoteActivated(contents); });
+    return true;
 }
 
 bool PageView::canFitPageWidth() const
@@ -1068,6 +1117,12 @@ void PageView::fitPageWidth(int page)
 void PageView::openAnnotationWindow(Okular::Annotation *annotation, int pageNumber)
 {
     if (!annotation) {
+        return;
+    }
+
+    // OkularInk
+    if (annotation->subType() == Okular::Annotation::AText && NoteLink::isLink(annotation->contents())) {
+        Q_EMIT handwrittenNoteActivated(annotation->contents());
         return;
     }
 
@@ -1579,6 +1634,13 @@ void PageView::updateActionState(bool haspages, bool hasformwidgets)
     if (d->annotator) {
         bool allowTools = haspages && allowAnnotations;
         d->annotator->setToolsEnabled(allowTools);
+        // OkularInk
+        if (d->aHandwrittenNote) {
+            if (!allowTools) {
+                d->aHandwrittenNote->setChecked(false);
+            }
+            d->aHandwrittenNote->setEnabled(allowTools);
+        }
         d->annotator->setTextToolsEnabled(allowTools && d->document->supportsSearching());
     }
 
@@ -2374,6 +2436,10 @@ void PageView::keyPressEvent(QKeyEvent *e)
         }
         break;
     case Qt::Key_Escape:
+        if (placingHandwrittenNote()) { // OkularInk
+            d->aHandwrittenNote->setChecked(false);
+            break;
+        }
         Q_EMIT escPressed();
         selectionClear(d->tableDividersGuessed ? ClearOnlyDividers : ClearAllSelection);
         textSelectionClear();
@@ -2521,6 +2587,12 @@ void PageView::mouseMoveEvent(QMouseEvent *e)
         return;
     }
 
+    // OkularInk
+    if (placingHandwrittenNote()) {
+        updateCursor();
+        return;
+    }
+
     const QPoint eventPos = contentAreaPoint(e->pos());
 
     // if we're editing an annotation, dispatch event to it
@@ -2651,6 +2723,12 @@ void PageView::mousePressEvent(QMouseEvent *e)
     const QPoint eventPos = contentAreaPoint(e->pos());
 
     // if we're editing an annotation, dispatch event to it
+    // OkularInk: the release decides
+    if (placingHandwrittenNote() && e->button() == Qt::LeftButton) {
+        d->scroller->stop();
+        d->placingPressed = true;
+        return;
+    }
     if (d->annotator && d->annotator->active()) {
         d->scroller->stop();
         PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
@@ -2890,6 +2968,19 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
         return;
     }
 
+    // OkularInk
+    if (placingHandwrittenNote() && leftButton) {
+        const PageViewItem *target = pickItemOnPoint(eventPos.x(), eventPos.y());
+        if (d->placingPressed && target) {
+            const int page = target->pageNumber();
+            const Okular::NormalizedPoint point(target->absToPageX(eventPos.x()), target->absToPageY(eventPos.y()));
+            d->aHandwrittenNote->setChecked(false);
+            QTimer::singleShot(0, this, [this, page, point]() { Q_EMIT handwrittenNotePlaced(page, point); });
+        }
+        d->placingPressed = false;
+        return;
+    }
+
     // if we're editing an annotation, dispatch event to it
     if (d->annotator && d->annotator->active()) {
         PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
@@ -2911,6 +3002,13 @@ void PageView::mouseReleaseEvent(QMouseEvent *e)
         PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
         const QPointF pressPos = contentAreaPoint(mapFromGlobal(d->mousePressPos));
         const PageViewItem *pageItemPressPos = pickItemOnPoint(pressPos.x(), pressPos.y());
+
+        // OkularInk
+        if (leftButton && e->modifiers() == Qt::NoModifier && pageItem && pageItem == pageItemPressPos && ((d->mousePressPos - e->globalPosition()).manhattanLength() < QApplication::startDragDistance()) &&
+            openHandwrittenNoteAt(pageItem, eventPos)) {
+            d->mousePressPos = QPointF();
+            return;
+        }
 
         // if the mouse has not moved since the press, that's a -click-
         if (leftButton && pageItem && pageItem == pageItemPressPos && ((d->mousePressPos - e->globalPosition()).manhattanLength() < QApplication::startDragDistance())) {
@@ -3537,6 +3635,11 @@ void PageView::mouseDoubleClickEvent(QMouseEvent *e)
             // find out normalized mouse coords inside current item
             double nX = pageItem->absToPageX(eventPos.x());
             double nY = pageItem->absToPageY(eventPos.y());
+
+            // OkularInk
+            if (openHandwrittenNoteAt(pageItem, eventPos)) {
+                return;
+            }
 
             if (d->mouseMode == Okular::Settings::EnumMouseMode::TextSelect) {
                 // Check for quad-click: double-click shortly after triple-click at same position
@@ -4574,7 +4677,10 @@ void PageView::updateCursor(const QPoint p)
     const PageViewItem *pageItem = pickItemOnPoint(p.x(), p.y());
     QScroller::State scrollerState = d->scroller->state();
 
-    if (d->annotator && d->annotator->active()) {
+    if (placingHandwrittenNote()) { // OkularInk
+        hideLinkPreview();
+        setCursor(pageItem ? Qt::CrossCursor : Qt::ForbiddenCursor);
+    } else if (d->annotator && d->annotator->active()) {
         hideLinkPreview();
         if (pageItem || d->annotator->annotating()) {
             setCursor(d->annotator->cursor(pageItem)); // OkularInk

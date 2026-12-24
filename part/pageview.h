@@ -148,6 +148,7 @@ public Q_SLOTS:
     void copyTextSelection(PageView::TextCopyMode mode = TextCopyMode::AsProvided) const;
     void selectAll();
 
+    /** OkularInk: a handwritten note is opened in its tab instead. */
     void openAnnotationWindow(Okular::Annotation *annotation, int pageNumber);
     void reloadForms();
 
@@ -174,6 +175,9 @@ Q_SIGNALS:
      */
     void requestOpenNewlySignedFile(const QString &filePath, int pageNumber);
     void signingStarted();
+    // OkularInk
+    void handwrittenNotePlaced(int pageNumber, const Okular::NormalizedPoint &point);
+    void handwrittenNoteActivated(const QString &contents);
     void signingFinished();
 
 protected:
@@ -209,6 +213,9 @@ private:
     void updateItemSize(PageViewItem *item, int colWidth, int rowHeight);
     // return the widget placed on a certain point or 0 if clicking on empty space
     PageViewItem *pickItemOnPoint(int x, int y);
+    // OkularInk: opens the handwritten note whose symbol is there, if any
+    bool openHandwrittenNoteAt(const PageViewItem *item, const QPoint pos);
+    bool placingHandwrittenNote() const;
     // start / modify / clear selection rectangle
     void selectionStart(const QPoint pos, const QColor &color, bool aboveAll = false);
     void selectionClear(const ClearMode mode = ClearAllSelection);
