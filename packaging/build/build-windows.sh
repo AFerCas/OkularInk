@@ -9,7 +9,8 @@ SRC=$1 BUILD=$2 OUT=$3 JOBS=${JOBS:-16}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 # MSYS2 ucrt64 and the compiler must use the same C runtime
-if ! echo '#include <stdio.h>' | x86_64-w64-mingw32-gcc -dM -E - | grep -q 'define _UCRT'; then
+# (no grep -q: it ends early, gcc then fails on the closed pipe and pipefail reports that)
+if ! echo '#include <stdio.h>' | x86_64-w64-mingw32-gcc -dM -E - | grep 'define _UCRT' >/dev/null; then
     echo "build-windows.sh: ERROR: this mingw-w64 is built for msvcrt, not for UCRT" >&2
     exit 1
 fi
