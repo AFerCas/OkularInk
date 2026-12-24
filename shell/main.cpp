@@ -26,6 +26,7 @@
 #include <QObject>
 #include <QStringList>
 #include <QTextStream>
+#include <QTimer>
 #include <QtGlobal>
 
 #define HAVE_STYLE_MANAGER __has_include(<KStyleManager>)
@@ -167,6 +168,17 @@ int main(int argc, char **argv)
             break;
         }
     }
+
+    // OkularInk: new notes an earlier run could not save
+    QTimer::singleShot(0, &app, []() {
+        const QWidgetList windows = QApplication::topLevelWidgets();
+        for (QWidget *window : windows) {
+            if (Shell *shell = qobject_cast<Shell *>(window)) {
+                shell->offerNoteDrafts();
+                break;
+            }
+        }
+    });
 
     return app.exec();
 }

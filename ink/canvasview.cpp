@@ -21,6 +21,8 @@
 #include <QPointingDevice>
 #include <QStyleHints>
 #include <QTabletEvent>
+#include <QTextBlock>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QTouchEvent>
@@ -29,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <vector>
 
 namespace
 {
@@ -41,6 +44,11 @@ constexpr int HoldTime = 500; // milliseconds
 constexpr double LetterSize = 45.0; // points
 constexpr int LiftAsPicture = 200; // elements
 constexpr double NewTextWidth = 240.0; // points
+constexpr double TurnPixels = 26.0; // from the frame to the handle for turning
+constexpr double TurnStep = 15.0; // degrees
+constexpr double TurnReach = 3.0; // degrees
+constexpr int BarCell = 8; // pixels, how finely free room is searched
+constexpr int BarDelay = 140; // milliseconds after moving the paper
 const QColor Accent(0x1d, 0x76, 0xd2);
 constexpr double ActualSize = 96.0 / 72.0;
 constexpr double MinScale = 0.1 * ActualSize; // 10 %, further out writing is only dust
@@ -51,6 +59,18 @@ constexpr double PinchZoom = 0.6; // below 1 the paper zooms less than the finge
 QString elementsMimeType()
 {
     return QStringLiteral("application/x-okularink-elements+json");
+}
+
+/** Lines that begin like a list become one. */
+QString withBullets(const QString &text)
+{
+    QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString &line : lines) {
+        if (line.startsWith(QLatin1String("- ")) || line.startsWith(QLatin1String("* "))) {
+            line.replace(0, 2, CanvasDocument::bullet());
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 bool has(const QList<int> &sorted, int index)
@@ -77,6 +97,8 @@ CanvasView::CanvasView(CanvasDocument *document, QWidget *parent)
     m_zoomTimer.setSingleShot(true);
     m_zoomTimer.setInterval(120);
     connect(&m_zoomTimer, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    m_barTimer.setSingleShot(true);
+    connect(&m_barTimer, &QTimer::timeout, this, &CanvasView::placeBar);
     m_glideTimer.setInterval(16);
     connect(&m_glideTimer, &QTimer::timeout, this, &CanvasView::glide);
     updateCursor();
@@ -110,14 +132,17 @@ void CanvasView::setEraser(double radiusPixels, bool wholeStrokes)
     updateCursor();
 }
 
-void CanvasView::setTextStyle(double fontSize, const QColor &color)
+void CanvasView::setTextStyle(double fontSize, const QColor &color, bool bold)
 {
+    m_textBold = bold;
     m_fontSize = fontSize;
     m_textColor = color;
     if (m_editor) {
         m_editSize = fontSize;
         m_editColor = color;
+        m_editBold = bold;
         styleEditor();
+        updateOpenText();
         placeOverlays();
     }
 }
@@ -257,8 +282,11 @@ void CanvasView::invalidate()
 
 void CanvasView::documentChanged()
 {
-    // indices may be stale now
-    if (m_editor) {
+    // indices may be stale now, except for a new text
+    if (m_editor && m_edited < 0 && m_document->hasOpenText()) {
+        styleEditor();
+    } else if (m_editor) {
+        m_document->setOpenText({}, -1);
         m_editor->deleteLater();
         m_editor->hide();
         m_editor = nullptr;
@@ -423,6 +451,37 @@ void CanvasView::thickenSelection(double factor)
     select(strokes, items);
 }
 
+bool CanvasView::selectionHasText() const
+{
+    return std::any_of(m_selectedItems.begin(), m_selectedItems.end(), [this](int index) { return m_document->items().at(index).type == CanvasItem::Type::Text; });
+}
+
+bool CanvasView::isSelectionBold() const
+{
+    return selectionHasText() && std::all_of(m_selectedItems.begin(), m_selectedItems.end(), [this](int index) {
+        const CanvasItem &item = m_document->items().at(index);
+        return item.type != CanvasItem::Type::Text || item.bold;
+    });
+}
+
+void CanvasView::boldSelection(bool bold)
+{
+    finishInteraction();
+    const QList<int> strokes = m_selectedStrokes;
+    const QList<int> items = m_selectedItems;
+    m_document->setBold(items, bold);
+    select(strokes, items);
+}
+
+void CanvasView::rotateSelection(double degrees)
+{
+    finishInteraction();
+    const QList<int> strokes = m_selectedStrokes;
+    const QList<int> items = m_selectedItems;
+    m_document->rotateElements(strokes, items, selectionRect().center(), degrees);
+    select(strokes, items);
+}
+
 bool CanvasView::canPaste()
 {
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
@@ -451,9 +510,9 @@ void CanvasView::paste(const QPointF *at)
         rect.moveCenter(centre);
         m_document->addImage(image, rect);
     } else if (mime->hasText() && !mime->text().trimmed().isEmpty()) {
-        const QString text = mime->text().trimmed();
-        const double height = CanvasDocument::textHeight(text, m_fontSize, NewTextWidth);
-        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(NewTextWidth, height) / 2, QSizeF(NewTextWidth, height)));
+        const QString text = withBullets(mime->text().trimmed().remove(QLatin1Char('\r')));
+        const double height = CanvasDocument::textHeight(text, m_fontSize, NewTextWidth, m_textBold);
+        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(NewTextWidth, height) / 2, QSizeF(NewTextWidth, height)), m_textBold);
     } else {
         return;
     }
@@ -474,7 +533,7 @@ QRectF CanvasView::framedSelection() const
         rect = QRectF(origin + (rect.topLeft() - origin) * m_factor, rect.size() * m_factor);
     } else if (m_action == Action::Width) {
         const CanvasItem &item = m_document->items().at(m_selectedItems.constFirst());
-        rect.setSize(QSizeF(m_textWidth, CanvasDocument::textHeight(item.text, item.fontSize, m_textWidth)));
+        rect.setSize(QSizeF(m_textWidth, CanvasDocument::textHeight(item.text, item.fontSize, m_textWidth, item.bold)));
     }
     const double gap = FramePixels / m_scale;
     return rect.translated(m_dragDelta).adjusted(-gap, -gap, gap, gap);
@@ -492,9 +551,36 @@ QPointF CanvasView::handlePos(int handle) const
         return frame.bottomRight();
     case 3:
         return frame.bottomLeft();
-    default:
+    case 4:
         return QPointF(frame.right(), frame.center().y());
+    default: {
+        // above the frame, or below if there it would be out of sight
+        const double gap = TurnPixels / m_scale;
+        const double top = frame.top() - gap;
+        const double bottom = frame.bottom() + gap;
+        const bool hidden = top * m_scale + m_pan.y() < HandlePixels && bottom * m_scale + m_pan.y() < height() - HandlePixels;
+        return QPointF(frame.center().x(), hidden ? bottom : top);
     }
+    }
+}
+
+QList<int> CanvasView::handles() const
+{
+    if (!hasSelection() || m_spacing) {
+        return {};
+    }
+    QList<int> list {0, 1, 2, 3};
+    const QList<CanvasItem> &items = m_document->items();
+    if (m_selectedStrokes.isEmpty() && m_selectedItems.size() == 1) {
+        const CanvasItem &item = items.at(m_selectedItems.constFirst());
+        if (item.type == CanvasItem::Type::Text && item.angle == 0) {
+            list.append(4);
+        }
+    }
+    if (std::all_of(m_selectedItems.begin(), m_selectedItems.end(), [&items](int index) { return items.at(index).type != CanvasItem::Type::Unknown; })) {
+        list.append(5);
+    }
+    return list;
 }
 
 int CanvasView::handleAt(QPointF at) const
@@ -502,10 +588,10 @@ int CanvasView::handleAt(QPointF at) const
     if (m_mode != Mode::Lasso || !hasSelection()) {
         return -1;
     }
-    const bool text = m_selectedStrokes.isEmpty() && m_selectedItems.size() == 1 && m_document->items().at(m_selectedItems.constFirst()).type == CanvasItem::Type::Text;
     int nearest = -1;
     double reach = HandleReach / m_scale;
-    for (int handle = 0; handle < (text ? 5 : 4); ++handle) {
+    const QList<int> shown = handles();
+    for (const int handle : shown) {
         const double distance = QLineF(handlePos(handle), at).length();
         if (distance < reach) {
             nearest = handle;
@@ -532,6 +618,9 @@ void CanvasView::hover(QPointF pos)
         break;
     case 4:
         setCursor(Qt::SizeHorCursor);
+        break;
+    case 5:
+        setCursor(Qt::PointingHandCursor);
         break;
     default:
         setCursor(framedSelection().contains(at) ? Qt::SizeAllCursor : Qt::CrossCursor);
@@ -616,6 +705,12 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
             m_textWidth = selectionRect().width();
             m_action = Action::Width;
             lift();
+        } else if (m_handle == 5) {
+            m_dragStart = selectionRect().center();
+            m_angle = 0;
+            m_startAngle = m_selectedStrokes.isEmpty() && m_selectedItems.size() == 1 ? m_document->items().at(m_selectedItems.constFirst()).angle : 0;
+            m_action = Action::Rotate;
+            lift();
         } else if (hasSelection() && framedSelection().contains(at)) {
             m_action = Action::Move;
             lift();
@@ -680,6 +775,14 @@ void CanvasView::move(QPointF pos, double pressure)
         const double factor = QPointF::dotProduct(reached, corner) / std::max(1e-6, QPointF::dotProduct(corner, corner));
         const double side = std::max(rect.width(), rect.height());
         m_factor = std::clamp(factor, std::min(1.0, 4.0 / side), std::max(1.0, 20000.0 / side));
+        break;
+    }
+    case Action::Rotate: {
+        // QLineF counts against the clock
+        const double turned = QLineF(m_dragStart, toContent(m_pressPos)).angle() - QLineF(m_dragStart, at).angle();
+        const double angle = m_startAngle + turned;
+        const double step = std::round(angle / TurnStep) * TurnStep;
+        m_angle = std::remainder((std::abs(angle - step) < TurnReach ? step : angle) - m_startAngle, 360.0);
         break;
     }
     case Action::Width: {
@@ -784,7 +887,7 @@ void CanvasView::release()
             }
         } else if (tap) {
             const QPointF at = toContent(m_pressPos);
-            const bool onText = strokes.isEmpty() && items.size() == 1 && m_document->items().at(items.constFirst()).type == CanvasItem::Type::Text && m_document->items().at(items.constFirst()).rect.contains(at);
+            const bool onText = strokes.isEmpty() && items.size() == 1 && m_document->items().at(items.constFirst()).type == CanvasItem::Type::Text && m_document->items().at(items.constFirst()).contains(at);
             if (onText) { // a second tap on a text is for changing it
                 clearSelection();
                 m_mode = Mode::Text;
@@ -807,6 +910,10 @@ void CanvasView::release()
         m_document->setTextWidth(items.constFirst(), m_textWidth);
         select(strokes, items);
         break;
+    case Action::Rotate:
+        m_document->rotateElements(strokes, items, m_dragStart, m_angle);
+        select(strokes, items);
+        break;
     case Action::Type:
         openEditor(toContent(m_pressPos));
         break;
@@ -826,17 +933,22 @@ void CanvasView::openEditor(QPointF at)
     m_edited = -1;
     m_editSize = m_fontSize;
     m_editColor = m_textColor;
+    m_editBold = m_textBold;
     m_editRect = QRectF(at - QPointF(0, m_fontSize * 0.7), QSizeF(NewTextWidth, m_fontSize));
     QString text;
     const QList<CanvasItem> &items = m_document->items();
     for (int i = int(items.size()) - 1; i >= 0; --i) {
         const CanvasItem &item = items.at(i);
-        if (item.type == CanvasItem::Type::Text && item.rect.adjusted(-3, -3, 3, 3).contains(at)) {
+        if (item.type == CanvasItem::Type::Text && item.contains(at, 3)) {
             m_edited = i;
             m_editSize = item.fontSize;
             m_editColor = item.color;
+            m_editBold = item.bold;
             m_editRect = item.rect;
             text = item.text;
+            m_fontSize = m_editSize;
+            m_textColor = m_editColor;
+            m_textBold = m_editBold;
             break;
         }
     }
@@ -852,10 +964,19 @@ void CanvasView::openEditor(QPointF at)
     m_editor->setPlainText(text);
     m_editor->moveCursor(QTextCursor::End);
     m_editor->installEventFilter(this);
+    connect(m_editor->document(), &QTextDocument::contentsChange, this, &CanvasView::typed);
+    connect(m_editor->document(), &QTextDocument::contentsChanged, this, &CanvasView::styleBlocks, Qt::QueuedConnection);
     connect(m_editor->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, &CanvasView::placeOverlays);
     styleEditor();
     m_editor->show();
+    placeOverlays();
+    styleBlocks();
+    m_editor->document()->clearUndoRedoStacks(); // undoing starts with what is typed now
     m_editor->setFocus();
+    connect(m_editor->document(), &QTextDocument::contentsChanged, this, &CanvasView::updateOpenText);
+    if (m_edited >= 0) {
+        Q_EMIT textStyleChanged(m_editSize, m_editColor, m_editBold);
+    }
     invalidate(); // the item itself is hidden meanwhile
 }
 
@@ -864,30 +985,137 @@ void CanvasView::styleEditor()
     m_editor->setStyleSheet(QStringLiteral("QTextEdit { border: 1px dashed %1; background: %2; color: %3; }").arg(Accent.name(), m_document->paperColor().name(), m_document->onPaper(m_editColor).name()));
 }
 
+/** What does not fit into the line of a bullet continues below its first letter, as in the finished text. */
+void CanvasView::styleBlocks()
+{
+    if (!m_editor) {
+        return;
+    }
+    const double indent = QFontMetricsF(m_editor->document()->defaultFont()).horizontalAdvance(CanvasDocument::bullet());
+    for (QTextBlock block = m_editor->document()->begin(); block.isValid(); block = block.next()) {
+        const double wanted = block.text().startsWith(CanvasDocument::bullet()) ? indent : 0;
+        QTextBlockFormat format = block.blockFormat();
+        if (std::abs(format.leftMargin() - wanted) > 0.01) {
+            format.setLeftMargin(wanted);
+            format.setTextIndent(-wanted);
+            QTextCursor cursor(block);
+            cursor.joinPreviousEditBlock(); // undone together with what was typed
+            cursor.setBlockFormat(format);
+            cursor.endEditBlock();
+        }
+    }
+}
+
+/** A space after a hyphen or star at the beginning of a line, by keyboard or handwriting input: a list. */
+void CanvasView::typed(int position, int removed, int added)
+{
+    if (!m_editor || removed != 0 || added != 1) {
+        return;
+    }
+    const QTextBlock block = m_editor->document()->findBlock(position);
+    if (position - block.position() != 1 || !(block.text().startsWith(QLatin1String("- ")) || block.text().startsWith(QLatin1String("* ")))) {
+        return;
+    }
+    // not while the document is reporting; as a step of its own, so that undo brings the hyphen back
+    QTimer::singleShot(0, m_editor, [editor = m_editor, start = block.position()]() {
+        QTextCursor cursor(editor->document());
+        cursor.setPosition(start);
+        cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        if (cursor.selectedText() == QLatin1String("-") || cursor.selectedText() == QLatin1String("*")) {
+            cursor.insertText(CanvasDocument::bullet().left(1));
+        }
+    });
+}
+
+/** Lists: Enter continues one or, on an empty bullet, ends it. */
+bool CanvasView::typeKey(QKeyEvent *event)
+{
+    QTextCursor cursor = m_editor->textCursor();
+    if (event->matches(QKeySequence::Paste)) {
+        const QString text = QGuiApplication::clipboard()->text();
+        const QString listed = withBullets(QString(text).remove(QLatin1Char('\r')));
+        if (listed == text) {
+            return false;
+        }
+        cursor.insertText(listed);
+        return true;
+    }
+    const QString line = cursor.block().text();
+    const int column = cursor.positionInBlock();
+    const int length = int(CanvasDocument::bullet().size());
+    if (cursor.hasSelection() || !line.startsWith(CanvasDocument::bullet()) || column < length) {
+        return false;
+    }
+    const bool enter = (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && !(event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier));
+    if ((enter && line.size() == length) || (event->key() == Qt::Key_Backspace && column == length)) {
+        cursor.movePosition(QTextCursor::StartOfBlock);
+        cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, length);
+        cursor.removeSelectedText();
+        return true;
+    }
+    if (enter) {
+        cursor.beginEditBlock();
+        cursor.insertBlock();
+        cursor.insertText(CanvasDocument::bullet());
+        cursor.endEditBlock();
+        m_editor->setTextCursor(cursor);
+        m_editor->ensureCursorVisible();
+        return true;
+    }
+    return false;
+}
+
+QString CanvasView::editedText() const
+{
+    QString text = m_editor->toPlainText();
+    const QString bullet = CanvasDocument::bullet().trimmed();
+    // spaces and empty bullets at the end
+    while (!text.isEmpty() && (text.back().isSpace() || text == bullet || text.endsWith(QLatin1Char('\n') + bullet))) {
+        text.chop(1);
+    }
+    return text;
+}
+
+void CanvasView::updateOpenText()
+{
+    if (!m_editor) {
+        return;
+    }
+    const QString text = editedText();
+    if (m_edited < 0) {
+        m_document->setOpenText(text.isEmpty() ? std::nullopt : std::optional(CanvasDocument::makeText(text, m_editSize, m_editColor, m_editRect, m_editBold)), -1);
+    } else {
+        const CanvasItem &old = m_document->items().at(m_edited);
+        const bool same = old.text == text && qFuzzyCompare(old.fontSize, m_editSize) && old.color == m_editColor && old.bold == m_editBold;
+        m_document->setOpenText(same ? std::nullopt : std::optional(m_document->changedText(m_edited, text, m_editSize, m_editColor, m_editBold)), m_edited);
+    }
+    Q_EMIT textEdited();
+}
+
 void CanvasView::commitText()
 {
     if (!m_editor) {
         return;
     }
-    QString text = m_editor->toPlainText();
-    while (!text.isEmpty() && text.back().isSpace()) {
-        text.chop(1);
-    }
+    const QString text = editedText();
+    m_document->setOpenText({}, -1);
+    m_editor->document()->disconnect(this);
     m_editor->removeEventFilter(this);
     m_editor->hide();
     m_editor->deleteLater();
     m_editor = nullptr;
     if (m_edited < 0) {
         if (!text.isEmpty()) {
-            m_document->addText(text, m_editSize, m_editColor, m_editRect);
+            m_document->addText(text, m_editSize, m_editColor, m_editRect, m_editBold);
         }
     } else if (text.isEmpty()) {
         m_document->removeElements({}, {m_edited});
     } else {
-        m_document->setText(m_edited, text, m_editSize, m_editColor);
+        m_document->setText(m_edited, text, m_editSize, m_editColor, m_editBold);
     }
     m_edited = -1;
     invalidate();
+    Q_EMIT textEdited();
 }
 
 bool CanvasView::eventFilter(QObject *object, QEvent *event)
@@ -900,6 +1128,9 @@ bool CanvasView::eventFilter(QObject *object, QEvent *event)
                     commitText();
                     setFocus();
                 }
+                return true;
+            }
+            if (event->type() == QEvent::KeyPress && typeKey(static_cast<QKeyEvent *>(event))) {
                 return true;
             }
         } else if (event->type() == QEvent::FocusOut) {
@@ -924,14 +1155,16 @@ void CanvasView::placeOverlays()
         // in points because those may be fractions: it must wrap exactly as in layoutText()
         font.setPointSizeF(std::max(1.0, m_editSize * m_scale * 72.0 / logicalDpiY()));
         font.setHintingPreference(QFont::PreferNoHinting);
-        if (std::abs(m_editor->font().pointSizeF() - font.pointSizeF()) > 0.01) {
+        font.setBold(m_editBold);
+        if (std::abs(m_editor->font().pointSizeF() - font.pointSizeF()) > 0.01 || m_editor->font().bold() != m_editBold) {
             m_editor->setFont(font);
             m_editor->document()->setDefaultFont(font);
+            styleBlocks();
         }
         // letters of this size are up to some percent wider or narrower than scaled ones: with the
         // width corrected by that, the lines break where they will break on the paper
         const QString sample = QStringLiteral("The quick brown fox jumps over the lazy dog, 0123456789");
-        const double wanted = QFontMetricsF(CanvasDocument::layoutFont()).horizontalAdvance(sample) * m_editSize * m_scale / CanvasDocument::layoutFont().pixelSize();
+        const double wanted = QFontMetricsF(CanvasDocument::layoutFont(m_editBold)).horizontalAdvance(sample) * m_editSize * m_scale / CanvasDocument::layoutFont().pixelSize();
         const int width = std::max(1, qRound(m_editRect.width() * m_scale * QFontMetricsF(m_editor->font()).horizontalAdvance(sample) / wanted));
         if (m_editor->lineWrapColumnOrWidth() != width) {
             m_editor->setLineWrapColumnOrWidth(width);
@@ -944,24 +1177,124 @@ void CanvasView::placeOverlays()
         }
     }
     if (m_bar) {
-        const bool show = hasSelection() && m_action == Action::None && !m_spacing;
-        if (show) {
-            const QSize size = m_bar->sizeHint();
-            const QRectF content = framedSelection();
-            const QRectF frame(content.topLeft() * m_scale + m_pan, content.size() * m_scale);
-            double y = frame.top() - size.height() - 10;
-            if (y < 4) {
-                y = frame.bottom() + 10;
-            }
-            if (y + size.height() > height() - 4) {
-                y = std::max(4.0, height() - size.height() - 4.0);
-            }
-            const double x = std::clamp(frame.center().x() - size.width() / 2.0, 4.0, std::max(4.0, width() - size.width() - 4.0));
-            m_bar->setGeometry(QRect(QPoint(int(x), int(y)), size));
-            m_bar->raise();
+        const bool viewMoved = m_barScale != m_scale || m_barPan != m_pan;
+        if (viewMoved) {
+            m_bar->hide(); // comes back when the paper rests
         }
-        m_bar->setVisible(show);
+        m_barTimer.start(viewMoved ? BarDelay : 0);
     }
+}
+
+/** Shows the bar near the selection where it covers nothing that was written. */
+void CanvasView::placeBar()
+{
+    if (!m_bar) {
+        return;
+    }
+    m_barScale = m_scale;
+    m_barPan = m_pan;
+    if (!hasSelection() || m_action != Action::None || m_spacing) {
+        m_bar->hide();
+        return;
+    }
+    const QSize size = m_bar->sizeHint();
+    const int columns = width() / BarCell;
+    const int rows = height() / BarCell;
+    const int across = size.width() / BarCell + 2;
+    const int down = size.height() / BarCell + 2;
+    if (across > columns || down > rows) {
+        m_bar->setGeometry(QRect(QPoint(0, 0), size));
+        m_bar->show();
+        m_bar->raise();
+        return;
+    }
+
+    // a small map of what lies where: pictures are grey, everything written is white
+    QImage map(columns, rows, QImage::Format_Grayscale8);
+    map.fill(0);
+    {
+        QPainter painter(&map);
+        painter.scale(1.0 / BarCell, 1.0 / BarCell);
+        painter.translate(m_pan);
+        painter.scale(m_scale, m_scale);
+        const QRectF visible(toContent(QPointF(0, 0)), QSizeF(this->size()) / m_scale);
+        painter.setPen(Qt::NoPen);
+        for (const bool text : {false, true}) {
+            painter.setBrush(text ? QColor(255, 255, 255) : QColor(60, 60, 60));
+            for (const CanvasItem &item : m_document->items()) {
+                if ((item.type == CanvasItem::Type::Text) == text && item.bounds().intersects(visible)) {
+                    painter.drawRect(item.bounds());
+                }
+            }
+        }
+        QPen pen(Qt::white, 2);
+        pen.setCosmetic(true);
+        painter.setPen(pen);
+        QPolygonF line;
+        for (const CanvasStroke &stroke : m_document->strokes()) {
+            if (stroke.bounds.intersects(visible)) {
+                line.clear();
+                for (const Ink::Sample &sample : stroke.samples) {
+                    line.append(sample.pos);
+                }
+                if (line.size() == 1) {
+                    line.append(line.constFirst() + QPointF(0.1, 0));
+                }
+                painter.drawPolyline(line);
+            }
+        }
+        painter.resetTransform();
+        painter.scale(1.0 / BarCell, 1.0 / BarCell);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::white);
+        const QList<int> shown = handles();
+        for (const int handle : shown) {
+            painter.drawRect(QRectF(handlePos(handle) * m_scale + m_pan - QPointF(12, 12), QSizeF(24, 24)));
+        }
+        if (!m_notice.isEmpty()) {
+            painter.drawRect(QRectF(0, height() - 44, width(), 44));
+        }
+    }
+    // sums of all cells above and to the left, so that every place costs the same four look-ups
+    std::vector<int> sums(size_t(columns + 1) * size_t(rows + 1), 0);
+    const auto sum = [&sums, columns](int x, int y) -> int & { return sums[size_t(y) * size_t(columns + 1) + size_t(x)]; };
+    for (int y = 0; y < rows; ++y) {
+        const uchar *row = map.constScanLine(y);
+        for (int x = 0; x < columns; ++x) {
+            sum(x + 1, y + 1) = row[x] + sum(x, y + 1) + sum(x + 1, y) - sum(x, y);
+        }
+    }
+    const QRectF content = framedSelection();
+    const QRectF frame(content.topLeft() * m_scale + m_pan, content.size() * m_scale);
+    const auto cost = [&](int x, int y) {
+        const double covered = sum(x + across, y + down) - sum(x, y + down) - sum(x + across, y) + sum(x, y);
+        const QRectF place(x * BarCell, y * BarCell, across * BarCell, down * BarCell);
+        const QRectF inside = place.intersected(frame);
+        const double dx = std::max({0.0, frame.left() - place.right(), place.left() - frame.right()});
+        const double dy = std::max({0.0, frame.top() - place.bottom(), place.top() - frame.bottom()});
+        const double beside = std::abs(place.center().x() - frame.center().x());
+        const double below = place.center().y() > frame.center().y() ? 12 : 0;
+        return 20 * covered + 0.1 * inside.width() * inside.height() + std::hypot(dx, dy) + 0.15 * beside + below;
+    };
+    double best = -1;
+    QPoint cell;
+    for (int y = 0; y + down <= rows; ++y) {
+        for (int x = 0; x + across <= columns; ++x) {
+            const double here = cost(x, y);
+            if (best < 0 || here < best) {
+                best = here;
+                cell = QPoint(x, y);
+            }
+        }
+    }
+    // while colours are tried out it stays under the pen
+    const QPoint old = (m_bar->pos() - QPoint(BarCell, BarCell)) / BarCell;
+    if (m_bar->isVisible() && m_bar->size() == size && old.x() >= 0 && old.y() >= 0 && old.x() + across <= columns && old.y() + down <= rows && cost(old.x(), old.y()) < best + 60) {
+        return;
+    }
+    m_bar->setGeometry(QRect(cell * BarCell + QPoint(BarCell, BarCell), size));
+    m_bar->show();
+    m_bar->raise();
 }
 
 void CanvasView::finishInteraction()
@@ -1053,6 +1386,10 @@ void CanvasView::paintLifted(QPainter &painter)
             painter.translate(m_dragStart);
             painter.scale(m_factor, m_factor);
             painter.translate(-m_dragStart);
+        } else if (m_action == Action::Rotate) {
+            painter.translate(m_dragStart);
+            painter.rotate(m_angle);
+            painter.translate(-m_dragStart);
         } else {
             painter.translate(m_dragDelta);
         }
@@ -1076,7 +1413,7 @@ void CanvasView::paintContent(QPainter &painter, const QRectF &area)
     const QList<CanvasItem> &items = m_document->items();
     for (int i = 0; i < items.size(); ++i) {
         const bool hidden = (lifted && has(m_selectedItems, i)) || (m_editor && i == m_edited);
-        if (!hidden && items.at(i).rect.intersects(area)) {
+        if (!hidden && items.at(i).bounds().intersects(area)) {
             m_document->paintItem(painter, items.at(i), items.at(i).rect, m_scale * devicePixelRatioF());
         }
     }
@@ -1147,14 +1484,43 @@ void CanvasView::paintEvent(QPaintEvent *)
         painter.setPen(outline);
         painter.drawLine(QPointF(left, to), QPointF(right, to));
     } else if (hasSelection()) {
-        painter.drawRect(framedSelection());
-        const bool text = m_selectedStrokes.isEmpty() && m_selectedItems.size() == 1 && m_document->items().at(m_selectedItems.constFirst()).type == CanvasItem::Type::Text;
+        if (m_action == Action::Rotate) {
+            painter.translate(m_dragStart);
+            painter.rotate(m_angle);
+            painter.translate(-m_dragStart);
+        }
+        const QTransform turned = painter.transform();
+        const QList<int> shown = m_action == Action::Move ? QList<int>() : handles();
+        const QRectF frame = framedSelection();
+        painter.drawRect(frame);
+        if (shown.contains(5)) {
+            const QPointF turn = handlePos(5);
+            painter.drawLine(QPointF(turn.x(), turn.y() < frame.top() ? frame.top() : frame.bottom()), turn);
+        }
         painter.resetTransform();
         painter.setPen(QPen(Accent, 1.5));
         painter.setBrush(Qt::white);
-        for (int handle = 0; handle < (text ? 5 : 4) && m_action != Action::Move; ++handle) {
-            const QPointF middle = handlePos(handle) * m_scale + m_pan;
-            painter.drawEllipse(middle, HandlePixels / 2, HandlePixels / 2);
+        for (const int handle : shown) {
+            const QPointF middle = turned.map(handlePos(handle));
+            if (handle != 5) {
+                painter.drawEllipse(middle, HandlePixels / 2, HandlePixels / 2);
+                continue;
+            }
+            // an arrow going round
+            painter.drawEllipse(middle, 9, 9);
+            const QRectF circle(middle - QPointF(4.5, 4.5), QSizeF(9, 9));
+            painter.drawArc(circle, 60 * 16, 290 * 16);
+            const QPointF tip = middle + QPointF(4.5 * std::cos(0.17), 4.5 * std::sin(0.17));
+            painter.drawPolyline(QPolygonF({tip + QPointF(-3.6, -1.2), tip, tip + QPointF(1.4, -3.6)}));
+        }
+        if (m_action == Action::Rotate) {
+            const QString degrees = QString::number(qRound(std::remainder(m_startAngle + m_angle, 360.0))) + QChar(0x00B0);
+            const QRectF box = QRectF(turned.map(handlePos(5)) + QPointF(16, -12), QSizeF(48, 24));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Accent);
+            painter.drawRoundedRect(box, 5, 5);
+            painter.setPen(Qt::white);
+            painter.drawText(box, Qt::AlignCenter, degrees);
         }
     }
     if (!m_notice.isEmpty()) {

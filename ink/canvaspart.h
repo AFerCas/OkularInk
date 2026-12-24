@@ -12,17 +12,18 @@
 #include "interfaces/viewerinterface.h"
 #include "kdocumentviewer.h"
 
+#include "canvasdocument.h"
 #include "inkbrush.h"
+#include "notedraft.h"
 
 #include <KParts/ReadWritePart>
 
+#include <QElapsedTimer>
 #include <QList>
-#include <QPointer>
 #include <QPointF>
 #include <QTimer>
 #include <QUrl>
 
-class CanvasDocument;
 class CanvasView;
 class KActionMenu;
 class QAction;
@@ -63,10 +64,18 @@ public:
     QWidget *getSideContainer() const override;
 
     Q_INVOKABLE bool activateTabIfAlreadyOpenFile() const;
+    /** Ends what the pen or keyboard is doing and saves without asking; a note without a file into its draft. */
+    Q_INVOKABLE void saveOpenWork();
+    /** Continues a note that an earlier run left in @p path (see NoteDraft). */
+    Q_INVOKABLE bool openDraft(const QString &path);
+    /** For tests; milliseconds. */
+    Q_INVOKABLE void setAutosaveTimes(int delay, int maximum);
 
 Q_SIGNALS:
     void enableCloseAction(bool enable);
     void urlsDropped(const QList<QUrl> &urls);
+    /** After every try to save by itself; empty if it worked. */
+    void saveStateChanged(const QString &problem);
 
 protected:
     bool openFile() override;
@@ -84,6 +93,7 @@ private Q_SLOTS:
     void slotRedo();
     void slotPaste();
     void slotAutosave();
+    void slotHelp();
     void slotZoomIn();
     void slotZoomOut();
     void slotActualSize();
@@ -103,7 +113,14 @@ private:
     void updateTools();
     void rebuildWidthMenu();
     void updateColorIcon();
+    void applyBold(bool bold);
     void updateCaption();
+    void updateModified();
+    void noteChanged();
+    void scheduleAutosave();
+    bool wantsSaving() const;
+    bool autosaved(CanvasDocument::SaveResult result, const QString &error);
+    void setProblem(const QString &problem);
     bool write(const QString &path, bool overwrite);
     bool saveWithDialog();
     /** Only over the version this note was read from or written to. False if it is still unsaved. */
@@ -111,7 +128,6 @@ private:
 
     CanvasDocument *m_document;
     CanvasView *m_view;
-    QPointer<QWidget> m_side;
     QList<Ink::Brush> m_brushes; ///< indexed by Ink::Tool
     Ink::Tool m_tool = Ink::Tool::Ballpoint;
     QAction *m_colorAction = nullptr;
@@ -126,7 +142,15 @@ private:
     QColor m_textColor = QColor(0x11, 0x11, 0x11);
     double m_eraserSize = 8;
     bool m_eraseWhole = false;
+    bool m_textBold = false;
+    QAction *m_boldAction = nullptr;
     QTimer m_autosaveTimer;
+    int m_autosaveDelay = 4000; ///< after the last change
+    int m_autosaveMaximum = 30000; ///< after the first one, if there is no pause
+    QElapsedTimer m_unsavedSince;
+    int m_failures = 0;
+    bool m_discarded = false; ///< somebody said that this note is not wanted
+    NoteDraft m_draft;
     bool m_autosaveBlocked = false; ///< the file was changed elsewhere, only a person can decide
     QActionGroup *m_widthGroup = nullptr;
     QActionGroup *m_backgroundGroup = nullptr;

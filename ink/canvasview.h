@@ -37,7 +37,7 @@ public:
     void setBrush(const Ink::Brush &brush);
     void setEraser(double radiusPixels, bool wholeStrokes);
     /** For new text, and for the text being typed. */
-    void setTextStyle(double fontSize, const QColor &color);
+    void setTextStyle(double fontSize, const QColor &color, bool bold);
 
     void zoomBy(double factor);
     /** 1.0 is 100 %; keeps the middle of the view. */
@@ -49,10 +49,10 @@ public:
     /** Ends whatever the pointer is doing, keeping the result. Call before saving. */
     void finishInteraction();
 
-    /** Drawing, dragging or typing right now. */
+    /** Drawing or dragging right now. Text being typed is known to the document. */
     bool isBusy() const
     {
-        return m_action != Action::None || m_editor;
+        return m_action != Action::None;
     }
     bool isTyping() const
     {
@@ -70,6 +70,10 @@ public:
     void deleteSelection();
     void recolorSelection(const QColor &color);
     void thickenSelection(double factor);
+    bool selectionHasText() const;
+    bool isSelectionBold() const;
+    void boldSelection(bool bold);
+    void rotateSelection(double degrees);
     static bool canPaste();
     /** Copied ink and items, a picture or text, in the middle of the view or at @p at (widget position). */
     void paste(const QPointF *at = nullptr);
@@ -87,6 +91,10 @@ Q_SIGNALS:
     /** The view itself went to the lasso, to show what was pasted, or to the text tool. */
     void modeChanged(CanvasView::Mode mode);
     void zoomChanged(int percent);
+    /** The text being typed, see CanvasDocument::setOpenText(). */
+    void textEdited();
+    /** An existing text was opened; its style is the current one now. */
+    void textStyleChanged(double fontSize, const QColor &color, bool bold);
     void contextMenuRequested(QPoint globalPos, QPointF pos);
 
 protected:
@@ -108,7 +116,7 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
-    enum class Action { None, Draw, Erase, Pan, Lasso, Move, Scale, Width, Type };
+    enum class Action { None, Draw, Erase, Pan, Lasso, Move, Scale, Width, Rotate, Type };
 
     QPointF toContent(QPointF widgetPos) const;
     void press(QPointF pos, double pressure, bool eraser, bool pan);
@@ -132,7 +140,7 @@ private:
     void paintElements(QPainter &painter, const QList<int> &strokes, const QList<int> &items, double pixelsPerPoint) const;
     bool isLifted() const
     {
-        return m_action == Action::Move || m_action == Action::Scale || m_action == Action::Width;
+        return m_action == Action::Move || m_action == Action::Scale || m_action == Action::Width || m_action == Action::Rotate;
     }
     void panBy(QPointF delta);
     void glide();
@@ -146,10 +154,17 @@ private:
     void openEditor(QPointF at);
     void commitText();
     void styleEditor();
+    void styleBlocks();
+    QString editedText() const;
+    void updateOpenText();
+    void typed(int position, int removed, int added);
+    bool typeKey(QKeyEvent *event);
     void placeOverlays();
-    /** -1 for none, 0 to 3 for the corners from the top left clockwise, 4 for the width of a text. */
+    void placeBar();
+    /** -1 for none, 0 to 3 for the corners from the top left clockwise, 4 for the width of a text, 5 for turning. */
     int handleAt(QPointF at) const;
     QPointF handlePos(int handle) const;
+    QList<int> handles() const;
     QRectF framedSelection() const;
     void updateCursor(bool eraserEnd = false);
     void clearSelection();
@@ -182,6 +197,8 @@ private:
     int m_handle = -1;
     double m_factor = 1;
     double m_textWidth = 0;
+    double m_angle = 0; ///< degrees the selection is being turned
+    double m_startAngle = 0; ///< of a single item
     QPolygonF m_lasso; ///< content coordinates
     QPointF m_last; ///< widget coordinates
     QPointF m_pressPos; ///< widget coordinates
@@ -197,13 +214,18 @@ private:
 
     double m_fontSize = 14;
     QColor m_textColor = QColor(0x11, 0x11, 0x11);
+    bool m_textBold = false;
     QTextEdit *m_editor = nullptr;
     int m_edited = -1; ///< item, -1 for a new text
     QRectF m_editRect;
     double m_editSize = 14;
     QColor m_editColor;
+    bool m_editBold = false;
 
     QPointer<QWidget> m_bar;
+    QTimer m_barTimer;
+    double m_barScale = 0; ///< the view the bar was placed in
+    QPointF m_barPan;
     QString m_notice;
 
     bool m_fromTablet = false;

@@ -9,6 +9,7 @@
 #include <QTest>
 #include <config-okular.h>
 
+#include <KActionCollection> // OkularInk
 #include <KConfigGroup>
 #include <KLineEdit>
 #include <KRecentFilesAction>
@@ -20,8 +21,11 @@
 #include <QPrintDialog>
 #include <QStandardPaths>
 #include <QTabBar>
+#include <QStyleHints> // OkularInk
 #include <QTabWidget>
+#include <QTemporaryDir> // OkularInk
 #include <QTemporaryFile>
+#include <QTextEdit> // OkularInk
 #include <QTimer>
 #include <qwidget.h>
 
@@ -104,6 +108,7 @@ private Q_SLOTS:
     void test2FilesError_data();
     void test2FilesError();
     void testMiddleButtonCloseUndo();
+    void testNoteTabs(); // OkularInk
     void testSessionRestore_data();
     void testSessionRestore();
     void testOpenInvalidFiles_data();
@@ -498,6 +503,77 @@ void MainShellTest::test2FilesError()
 
     Shell *s = findShell();
     QVERIFY(!s);
+}
+
+// OkularInk: notes have no sidebar, the other tabs keep theirs as it was, and what is typed is never lost
+void MainShellTest::testNoteTabs()
+{
+    QTemporaryDir dir;
+    const QString note = dir.filePath(QStringLiteral("n.okink.json"));
+    QFile file(note);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(R"({"version":1,"strokes":[],"items":[]})");
+    file.close();
+
+    Okular::Settings::self()->setShellOpenFileInTabs(true);
+    const QString options = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+    QCOMPARE(Okular::main({QStringLiteral(KDESRCDIR "data/file1.pdf")}, options), Okular::Success);
+    Shell *shell = findShell();
+    QVERIFY(shell);
+    QVERIFY(QTest::qWaitForWindowExposed(shell));
+    QWidget *sidebar = shell->findChild<QWidget *>(QStringLiteral("okular_sidebar"));
+    QVERIFY(sidebar);
+    if (!sidebar->isVisible()) {
+        shell->m_showSidebarAction->trigger();
+    }
+    QTRY_VERIFY(sidebar->isVisible());
+    shell->openUrl(QUrl::fromLocalFile(note));
+    QCOMPARE(shell->m_tabs.size(), 2);
+    QTRY_VERIFY(!sidebar->isVisible());
+    shell->setActiveTab(0);
+    QTRY_VERIFY(sidebar->isVisible());
+    QVERIFY(shell->m_showSidebarAction->isChecked());
+    shell->m_showSidebarAction->trigger();
+    QTRY_VERIFY(!sidebar->isVisible());
+    shell->setActiveTab(1);
+    QVERIFY(!sidebar->isVisible());
+    shell->setActiveTab(0);
+    QCoreApplication::processEvents();
+    QVERIFY(!sidebar->isVisible());
+    shell->m_showSidebarAction->trigger();
+    QTRY_VERIFY(sidebar->isVisible());
+    shell->newNote();
+    QCOMPARE(shell->m_tabs.size(), 3);
+    QTRY_VERIFY(!sidebar->isVisible());
+
+    // text that is still being typed in a new note
+    QWidget *paper = shell->m_tabs[2].part->widget();
+    QTest::qWait(2 * QGuiApplication::styleHints()->mouseDoubleClickInterval());
+    shell->m_tabs[2].part->actionCollection()->action(QStringLiteral("canvas_text"))->trigger();
+    QTest::mouseClick(paper, Qt::LeftButton, {}, QPoint(100, 100));
+    QTextEdit *editor = paper->findChild<QTextEdit *>();
+    QVERIFY(editor);
+    QTest::keyClicks(editor, QStringLiteral("important"));
+    KParts::ReadWritePart *part = shell->m_tabs[2].part;
+    shell->openUrl(QUrl::fromLocalFile(QStringLiteral(KDESRCDIR "data/file2.pdf")));
+    QCOMPARE(shell->m_tabs.size(), 4);
+    QCOMPARE(shell->m_tabs[2].part, part);
+    QVERIFY(part->isModified());
+
+    // closing the window saves notes that have a file before it asks anything
+    QMetaObject::invokeMethod(part, "closeUrl", Q_ARG(bool, false)); // leaves a draft, see CanvasTest
+    shell->setActiveTab(1);
+    paper = shell->m_tabs[1].part->widget();
+    shell->m_tabs[1].part->actionCollection()->action(QStringLiteral("canvas_text"))->trigger();
+    QTest::qWait(2 * QGuiApplication::styleHints()->mouseDoubleClickInterval());
+    QTest::mouseClick(paper, Qt::LeftButton, {}, QPoint(100, 100));
+    editor = paper->findChild<QTextEdit *>();
+    QVERIFY(editor);
+    QTest::keyClicks(editor, QStringLiteral("saved"));
+    QScopedPointer<TestingUtils::CloseDialogHelper> closeDialogHelper(new TestingUtils::CloseDialogHelper(QDialogButtonBox::No));
+    shell->queryClose(); // "close 4 tabs?" - no
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(file.readAll().contains("saved"));
 }
 
 void MainShellTest::testSessionRestore_data()

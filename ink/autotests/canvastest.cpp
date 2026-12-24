@@ -5,6 +5,7 @@
 #include "canvasdocument.h"
 #include "canvaspartfactory.h"
 #include "canvasview.h"
+#include "notedraft.h"
 
 #include <KParts/ReadWritePart>
 
@@ -16,6 +17,8 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QStandardPaths>
+#include <QTextDocument>
+#include <QToolButton>
 #include <QSignalSpy>
 #include <QTabletEvent>
 #include <QTest>
@@ -26,6 +29,7 @@
 #include <QStyleHints>
 #include <QUndoStack>
 
+#include <cmath>
 #include <memory>
 
 class CanvasTest : public QObject
@@ -33,6 +37,10 @@ class CanvasTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase()
+    {
+        QStandardPaths::setTestModeEnabled(true); // settings and drafts
+    }
     void roundTrip();
     void unknownKeys();
     void undoRedo();
@@ -54,6 +62,22 @@ private Q_SLOTS:
     void viewTouch();
     void viewPenButton();
     void autosave();
+    void rotate();
+    void bullets();
+    void viewRotate();
+    void viewBullets();
+    void viewBar();
+    void exportLooks();
+    void keepsWhatItDoesNotKnow();
+    void versions();
+    void unreadableFile();
+    void missingFile();
+    void changedDuringSave();
+    void saveElsewhere();
+    void autosaveOpenText();
+    void autosaveWithoutPause();
+    void autosaveRetries();
+    void drafts();
 
 private:
     static void drag(QWidget *widget, const QList<QPoint> &points, bool release = true)
@@ -648,6 +672,526 @@ void CanvasTest::autosave()
     QTest::qWait(5000);
     QVERIFY(part->isModified());
     QCOMPARE(readAll(path), QByteArray("changed elsewhere"));
+}
+
+static QJsonObject readNote(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+static const QByteArray EmptyNote = R"({"version":1,"background":"plain","strokes":[],"items":[]})";
+
+void CanvasTest::rotate()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("r.okink.json"));
+    QString error;
+    CanvasDocument document;
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Fountain), line(20)); // 10 to 110
+    document.addText(QStringLiteral("word"), 14, Qt::black, QRectF(100, 100, 60, 10));
+    const QRectF before = document.items().at(0).rect;
+    const QPointF centre(60, 20);
+    document.rotateElements({0}, {0}, centre, 90);
+    QCOMPARE(document.strokes().at(0).samples.at(0).pos, QPointF(60, -30));
+    QCOMPARE(document.strokes().at(0).samples.at(1).pos, QPointF(60, 70));
+    QCOMPARE(document.strokes().at(0).brush.nibTurn, 90.0);
+    QCOMPARE(document.items().at(0).angle, 90.0);
+    QCOMPARE(document.items().at(0).rect.size(), before.size());
+    const QPointF middle = before.center() - centre;
+    QVERIFY(QLineF(document.items().at(0).rect.center(), centre + QPointF(-middle.y(), middle.x())).length() < 0.01);
+    QVERIFY(std::abs(document.items().at(0).bounds().width() - before.height()) < 0.01);
+
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    CanvasDocument again;
+    QVERIFY(again.load(path, &error));
+    QCOMPARE(again.strokes().at(0).brush.nibTurn, 90.0);
+    QCOMPARE(again.items().at(0).angle, 90.0);
+
+    document.undoStack()->undo();
+    QCOMPARE(document.strokes().at(0).samples.at(1).pos, QPointF(110, 20));
+    QCOMPARE(document.strokes().at(0).brush.nibTurn, 0.0);
+    QCOMPARE(document.items().at(0).rect, before);
+    QCOMPARE(document.items().at(0).angle, 0.0);
+    document.undoStack()->redo();
+    QCOMPARE(document.items().at(0).angle, 90.0);
+    // all the way round is as before
+    document.rotateElements({0}, {0}, centre, 270);
+    QVERIFY(std::abs(document.items().at(0).angle) < 0.001);
+}
+
+void CanvasTest::bullets()
+{
+    const QString plain = QStringLiteral("some words that need more than one line in here");
+    const double width = 120;
+    QVERIFY(CanvasDocument::textHeight(CanvasDocument::bullet() + plain, 14, width) >= CanvasDocument::textHeight(plain, 14, width));
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("b.okink.json"));
+    QString error;
+    CanvasDocument document;
+    document.addText(plain, 14, Qt::black, QRectF(0, 0, width, 10));
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    QVERIFY(!readNote(path).value(QLatin1String("items")).toArray().at(0).toObject().contains(QLatin1String("bold")));
+    const double height = document.items().at(0).rect.height();
+    document.setBold({0}, true);
+    QVERIFY(document.items().at(0).bold);
+    QVERIFY(document.items().at(0).rect.height() >= height);
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    CanvasDocument again;
+    QVERIFY(again.load(path, &error));
+    QVERIFY(again.items().at(0).bold);
+    QCOMPARE(again.items().at(0).rect.height(), document.items().at(0).rect.height());
+    document.undoStack()->undo();
+    QVERIFY(!document.items().at(0).bold);
+    document.undoStack()->redo();
+    QVERIFY(document.items().at(0).bold);
+}
+
+static void settle()
+{
+    // the view ignores a click just after it appeared
+    QTest::qWait(2 * QGuiApplication::styleHints()->mouseDoubleClickInterval());
+}
+
+void CanvasTest::viewRotate()
+{
+    CanvasDocument document;
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), {Ink::Sample {QPointF(150, 200), 0.5}, Ink::Sample {QPointF(250, 200), 0.5}});
+    CanvasView view(&document);
+    view.resize(800, 600);
+    view.show();
+    settle();
+    view.setMode(CanvasView::Mode::Lasso);
+    view.selectAll();
+    QVERIFY(view.hasSelection());
+    // the handle is above the middle of the frame
+    const double scale = 96.0 / 72.0;
+    const QPointF middle(200 * scale, 200 * scale);
+    QPoint handle;
+    for (int y = 0; y < 60 && handle.isNull(); ++y) {
+        const QPoint at = middle.toPoint() - QPoint(0, y);
+        QTest::mouseMove(&view, at);
+        if (view.cursor().shape() == Qt::PointingHandCursor) {
+            handle = at - QPoint(0, 4);
+        }
+    }
+    QVERIFY(!handle.isNull());
+    const double radius = middle.y() - handle.y();
+    const auto around = [&](double degrees) {
+        const double a = degrees * 3.14159265358979 / 180;
+        return (middle + radius * 4 * QPointF(std::sin(a), -std::cos(a))).toPoint();
+    };
+    drag(&view, {handle, around(20), around(60), around(88.6)});
+    QCOMPARE(document.undoStack()->count(), 2);
+    QCOMPARE(document.strokes().at(0).samples.at(0).pos, QPointF(200, 150)); // exactly 90 degrees
+    QVERIFY(view.hasSelection());
+    document.undoStack()->undo();
+    QCOMPARE(document.strokes().at(0).samples.at(0).pos, QPointF(150, 200));
+}
+
+void CanvasTest::viewBullets()
+{
+    CanvasDocument document;
+    CanvasView view(&document);
+    view.resize(800, 600);
+    view.show();
+    settle();
+    view.setMode(CanvasView::Mode::Text);
+    view.setTextStyle(14, Qt::black, true);
+    QTest::mouseClick(&view, Qt::LeftButton, {}, QPoint(100, 100));
+    QTextEdit *editor = view.findChild<QTextEdit *>();
+    QVERIFY(editor);
+    QTest::keyClicks(editor, QStringLiteral("- "));
+    QTRY_COMPARE(editor->toPlainText(), CanvasDocument::bullet());
+    editor->undo();
+    QCOMPARE(editor->toPlainText(), QStringLiteral("- "));
+    editor->redo();
+    QCOMPARE(editor->toPlainText(), CanvasDocument::bullet());
+    editor->moveCursor(QTextCursor::End);
+    QTest::keyClicks(editor, QStringLiteral("first point with many words that do not fit into one line of this box"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTest::keyClicks(editor, QStringLiteral("two"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTest::keyClick(editor, Qt::Key_Return); // on an empty bullet
+    QTest::keyClicks(editor, QStringLiteral("after"));
+    const QString wanted = QStringLiteral("%1first point with many words that do not fit into one line of this box\n%1two\nafter").arg(CanvasDocument::bullet());
+    QCOMPARE(editor->toPlainText(), wanted);
+    QCoreApplication::processEvents();
+
+    // the lines break where they will on the paper
+    QList<int> lines;
+    for (QTextBlock block = editor->document()->begin(); block.isValid(); block = block.next()) {
+        lines.append(block.layout()->lineCount());
+    }
+    QVERIFY(lines.at(0) > 1);
+    const double editorHeight = editor->document()->size().height() / (96.0 / 72.0);
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QCOMPARE(document.items().size(), 1);
+    QCOMPARE(document.items().at(0).text, wanted);
+    QVERIFY(document.items().at(0).bold);
+    QCOMPARE(document.undoStack()->count(), 1);
+    QVERIFY2(std::abs(document.items().at(0).rect.height() - editorHeight) < 5, qPrintable(QStringLiteral("%1 %2").arg(document.items().at(0).rect.height()).arg(editorHeight)));
+}
+
+void CanvasTest::viewBar()
+{
+    CanvasDocument document;
+    // the selection, and something written directly above it
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), {Ink::Sample {QPointF(200, 200), 0.5}, Ink::Sample {QPointF(300, 220), 0.5}});
+    for (int y = 120; y < 185; y += 8) {
+        document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), {Ink::Sample {QPointF(20, y), 0.5}, Ink::Sample {QPointF(580, y), 0.5}});
+    }
+    CanvasView view(&document);
+    view.resize(800, 600);
+    QWidget *bar = new QWidget;
+    bar->setMinimumSize(300, 30);
+    view.setSelectionBar(bar);
+    view.show();
+    settle();
+    view.setMode(CanvasView::Mode::Lasso);
+    const double scale = 96.0 / 72.0;
+    const QPoint on = (QPointF(250, 210) * scale).toPoint();
+    QTest::mouseClick(&view, Qt::LeftButton, {}, on);
+    QVERIFY(view.hasSelection());
+    QTRY_VERIFY(bar->isVisible());
+    const QRectF covered(QPointF(bar->pos()) / scale, QSizeF(bar->size()) / scale);
+    for (const CanvasStroke &stroke : document.strokes()) {
+        QVERIFY(!covered.intersects(stroke.bounds));
+    }
+    drag(&view, {on, on + QPoint(20, 20), on + QPoint(40, 40)}, false);
+    QVERIFY(!bar->isVisible());
+    QTest::mouseRelease(&view, Qt::LeftButton, {}, on + QPoint(40, 40));
+    QTRY_VERIFY(bar->isVisible());
+}
+
+void CanvasTest::exportLooks()
+{
+    // for looking at, and to be sure nothing of it stops the export
+    const QString folder = qEnvironmentVariable("OKULARINK_EXPORT_DIR");
+    QTemporaryDir temporary;
+    for (const bool black : {false, true}) {
+        CanvasDocument document;
+        document.setBlackPaper(black);
+        document.setBackground(black ? QStringLiteral("grid") : QStringLiteral("lined"));
+        int row = 0;
+        for (const Ink::Tool tool : {Ink::Tool::Ballpoint, Ink::Tool::Fountain, Ink::Tool::Pencil, Ink::Tool::Marker, Ink::Tool::Highlighter}) {
+            QList<Ink::Sample> samples;
+            for (int i = 0; i < 120; ++i) {
+                samples.append(Ink::Sample {QPointF(20 + i * 1.6, 30 + row * 32 + 9 * std::sin(i * 0.35)), 0.3 + 0.5 * std::abs(std::sin(i * 0.05))});
+            }
+            document.addStroke(Ink::defaultBrush(tool), samples);
+            ++row;
+        }
+        QList<int> newStrokes;
+        QList<int> newItems;
+        document.pasteElements(document.copyElements({0, 1, 2, 3, 4}, {}), QPointF(345, 95), &newStrokes, &newItems);
+        QList<int> copies {5, 6, 7, 8, 9};
+        document.rotateElements(copies, {}, QPointF(340, 100), 30);
+        const QList<Ink::Sample> box {{QPointF(20, 220), 0.5}, {QPointF(120, 220), 0.5}, {QPointF(120, 280), 0.5}, {QPointF(20, 280), 0.5}, {QPointF(20, 220), 0.5}};
+        document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), box);
+        document.addText(QStringLiteral("Wrapped text that is quite a bit longer than the box it was put into, so it has several lines."), 14, QColor(0x11, 0x11, 0x11), QRectF(150, 210, 150, 10));
+        document.addText(QStringLiteral("Bold text that also wraps to a second line"), 16, QColor(0xc6, 0x28, 0x28), QRectF(320, 230, 160, 10), true);
+        document.addText(QStringLiteral("A list\n%1first with enough words to wrap below itself\n%1second").arg(CanvasDocument::bullet()), 14, QColor(0x1e, 0x78, 0xd6), QRectF(20, 310, 170, 10));
+        document.addText(QStringLiteral("Turned bold text\n%1point").arg(CanvasDocument::bullet()), 14, QColor(0x11, 0x11, 0x11), QRectF(230, 340, 120, 10), true);
+        document.rotateElements({}, {3}, document.items().at(3).rect.center(), -25);
+        QImage image(120, 80, QImage::Format_RGB32);
+        image.fill(QColor(0x2e, 0x7d, 0x32));
+        {
+            QPainter painter(&image);
+            painter.fillRect(0, 0, 60, 40, Qt::yellow);
+        }
+        document.addImage(image, QRectF(380, 330, 90, 60));
+        document.rotateElements({}, {4}, QPointF(425, 360), 15);
+        const QString name = black ? QStringLiteral("black") : QStringLiteral("white");
+        const QString base = (folder.isEmpty() ? temporary.path() : folder) + QLatin1Char('/') + name;
+        QString error;
+        QVERIFY2(document.exportPdf(base + QStringLiteral(".pdf"), &error), qPrintable(error));
+        CanvasView view(&document);
+        view.resize(900, 700);
+        view.show();
+        view.zoomToFit();
+        QTest::qWait(400);
+        QVERIFY(view.grab().save(base + QStringLiteral("-canvas.png")));
+    }
+}
+
+void CanvasTest::keepsWhatItDoesNotKnow()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("k.okink.json"));
+    const QByteArray json = R"({"version":1,"title":"K","background":7,"paper":"sepia","other":[1,2],
+"strokes":[
+{"id":"a","tool":"pen","color":"#80112233","opacity":1,"size":1.4,"points":[[1,2,0.5,99],[30,4,0.5,98]]},
+{"id":"empty","tool":"pen","points":[]},
+"not an object",
+{"id":5,"tool":"brush9","color":"nonsense","opacity":"high","size":null,"points":[[1,20],[30,20]]}],
+"items":[17,
+{"id":"t","type":"text","text":"big","size":5000,"color":"zzz","x":0,"y":50,"w":60,"h":1},
+{"id":"u","type":"video","x":1,"y":2,"w":3,"h":4},
+{"id":"wrong","type":"text","text":5,"x":"1"}]})";
+    QVERIFY(writeAll(path, json));
+    QString error;
+    CanvasDocument document;
+    QVERIFY(document.load(path, &error));
+    QCOMPARE(document.strokes().size(), 2);
+    QCOMPARE(document.items().size(), 3);
+    const QJsonObject before = readNote(path);
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(90));
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    QJsonObject after = readNote(path);
+    QJsonArray strokes = after.value(QLatin1String("strokes")).toArray();
+    QCOMPARE(strokes.size(), 5);
+    strokes.removeLast();
+    QCOMPARE(strokes, before.value(QLatin1String("strokes")).toArray());
+    after.insert(QStringLiteral("strokes"), strokes);
+    QCOMPARE(after, before);
+
+    // moving one leaves its colour alone, and recolouring the size
+    document.moveElements({0}, {0}, QPointF(5, 0));
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+    after = readNote(path);
+    QCOMPARE(after.value(QLatin1String("strokes")).toArray().at(0).toObject().value(QLatin1String("color")).toString(), QStringLiteral("#80112233"));
+    const QJsonObject text = after.value(QLatin1String("items")).toArray().at(1).toObject();
+    QCOMPARE(text.value(QLatin1String("size")).toDouble(), 5000.0);
+    QCOMPARE(text.value(QLatin1String("color")).toString(), QStringLiteral("zzz"));
+    QCOMPARE(text.value(QLatin1String("x")).toDouble(), 5.0);
+}
+
+void CanvasTest::versions()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("v.okink.json"));
+    const auto loads = [&](const char *version) {
+        CanvasDocument document;
+        QString error;
+        writeAll(path, QByteArray("{") + version + R"("strokes":[],"items":[]})");
+        const bool ok = document.load(path, &error);
+        return ok == error.isEmpty() ? ok : false;
+    };
+    QVERIFY(loads("\"version\":1,"));
+    QVERIFY(loads(""));
+    for (const char *version : {"\"version\":2,", "\"version\":\"1\",", "\"version\":0,", "\"version\":1.5,", "\"version\":null,"}) {
+        QVERIFY2(!loads(version), version);
+    }
+}
+
+void CanvasTest::unreadableFile()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("l.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    QString error;
+    CanvasDocument document;
+    QVERIFY(document.load(path, &error));
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    QVERIFY(QFile::setPermissions(path, QFileDevice::WriteOwner));
+    if (QFile file(path); file.open(QIODevice::ReadOnly)) {
+        QSKIP("this user can read everything");
+    }
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Error);
+    QVERIFY(!error.isEmpty());
+    QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    QCOMPARE(readAll(path), EmptyNote);
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+}
+
+void CanvasTest::missingFile()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("m.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    QString error;
+    CanvasDocument document;
+    QVERIFY(document.load(path, &error));
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    QVERIFY(QFile::rename(path, path + QStringLiteral(".moved")));
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Missing);
+    QVERIFY(!QFile::exists(path));
+    QCOMPARE(document.save(path, true, &error), CanvasDocument::SaveResult::Ok);
+    QVERIFY(QFile::exists(path));
+}
+
+void CanvasTest::changedDuringSave()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("d.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    QString error;
+    CanvasDocument document;
+    QVERIFY(document.load(path, &error));
+    QSignalSpy saved(&document, &CanvasDocument::backgroundSaved);
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    document.saveInBackground();
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(40)); // while it is being written
+    QTRY_COMPARE(saved.size(), 1);
+    QCOMPARE(saved.at(0).at(0).value<CanvasDocument::SaveResult>(), CanvasDocument::SaveResult::Ok);
+    QCOMPARE(readNote(path).value(QLatin1String("strokes")).toArray().size(), 1);
+    QVERIFY(document.isUnsaved());
+    document.undoStack()->undo();
+    QVERIFY(document.isUnsaved() == document.needsSave());
+    document.undoStack()->redo();
+    document.saveInBackground();
+    document.finishSaving();
+    QCOMPARE(readNote(path).value(QLatin1String("strokes")).toArray().size(), 2);
+    QVERIFY(!document.isUnsaved());
+    // somebody else in between
+    QVERIFY(writeAll(path, EmptyNote));
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(60));
+    document.saveInBackground();
+    document.finishSaving();
+    QCOMPARE(saved.constLast().at(0).value<CanvasDocument::SaveResult>(), CanvasDocument::SaveResult::Conflict);
+    QCOMPARE(readAll(path), EmptyNote);
+}
+
+void CanvasTest::saveElsewhere()
+{
+    QTemporaryDir dir;
+    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("a")));
+    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("b/c")));
+    const QString path = dir.filePath(QStringLiteral("a/n.okink.json"));
+    QVERIFY(writeAll(path, R"({"version":1,"strokes":[],"items":[{"id":"p","type":"pdf","path":"doc.pdf","page":0,"x":0,"y":0,"w":10,"h":10}]})"));
+    QString error;
+    CanvasDocument document;
+    QVERIFY(document.load(path, &error));
+    const auto stored = [](const QString &file) { return readNote(file).value(QLatin1String("items")).toArray().at(0).toObject().value(QLatin1String("path")).toString(); };
+    const QString other = dir.filePath(QStringLiteral("b/c/n.okink.json"));
+    QCOMPARE(document.save(other, true, &error), CanvasDocument::SaveResult::Ok);
+    QCOMPARE(stored(other), QStringLiteral("../../a/doc.pdf"));
+    document.addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    QCOMPARE(document.save(other, false, &error), CanvasDocument::SaveResult::Ok);
+    QCOMPARE(stored(other), QStringLiteral("../../a/doc.pdf"));
+    QCOMPARE(document.save(path, true, &error), CanvasDocument::SaveResult::Ok);
+    QCOMPARE(stored(path), QStringLiteral("doc.pdf"));
+}
+
+static void setTimes(KParts::ReadWritePart *part, int delay, int maximum)
+{
+    QVERIFY(QMetaObject::invokeMethod(part, "setAutosaveTimes", Q_ARG(int, delay), Q_ARG(int, maximum)));
+}
+
+void CanvasTest::autosaveOpenText()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("o.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    std::unique_ptr<KParts::ReadWritePart> part(createCanvasPart(nullptr));
+    setTimes(part.get(), 300, 5000);
+    QVERIFY(part->openUrl(QUrl::fromLocalFile(path)));
+    CanvasView *view = qobject_cast<CanvasView *>(part->widget());
+    view->resize(800, 600);
+    view->show();
+    settle();
+    view->setMode(CanvasView::Mode::Text);
+    QTest::mouseClick(view, Qt::LeftButton, {}, QPoint(100, 100));
+    QTextEdit *editor = view->findChild<QTextEdit *>();
+    QVERIFY(editor);
+    QTest::keyClicks(editor, QStringLiteral("hello"));
+    QVERIFY(part->isModified());
+    const auto text = [&]() { return readNote(path).value(QLatin1String("items")).toArray().at(0).toObject().value(QLatin1String("text")).toString(); };
+    QTRY_COMPARE(text(), QStringLiteral("hello"));
+    QTRY_VERIFY(!part->isModified());
+    QVERIFY(view->isTyping());
+    QVERIFY(view->findChild<QTextEdit *>() == editor);
+    CanvasDocument *document = part->findChild<CanvasDocument *>();
+    QCOMPARE(document->undoStack()->count(), 0);
+    QTest::keyClicks(editor, QStringLiteral(" you"));
+    QTRY_COMPARE(text(), QStringLiteral("hello you"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QCOMPARE(document->undoStack()->count(), 1);
+    QCOMPARE(document->items().size(), 1);
+    QTRY_VERIFY(!part->isModified());
+    QCOMPARE(readNote(path).value(QLatin1String("items")).toArray().size(), 1);
+    document->undoStack()->undo();
+    QTRY_COMPARE(readNote(path).value(QLatin1String("items")).toArray().size(), 0);
+    part->closeUrl();
+}
+
+void CanvasTest::autosaveWithoutPause()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("p.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    std::unique_ptr<KParts::ReadWritePart> part(createCanvasPart(nullptr));
+    setTimes(part.get(), 600, 1500);
+    QVERIFY(part->openUrl(QUrl::fromLocalFile(path)));
+    CanvasDocument *document = part->findChild<CanvasDocument *>();
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 2500) {
+        document->addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+        QTest::qWait(150); // never long enough for the pause
+    }
+    QVERIFY(!readNote(path).value(QLatin1String("strokes")).toArray().isEmpty());
+    part->closeUrl();
+}
+
+void CanvasTest::autosaveRetries()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("e.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    std::unique_ptr<KParts::ReadWritePart> part(createCanvasPart(nullptr));
+    setTimes(part.get(), 100, 1500);
+    QVERIFY(part->openUrl(QUrl::fromLocalFile(path)));
+    QSignalSpy states(part.get(), SIGNAL(saveStateChanged(QString)));
+    QVERIFY(QFile::rename(path, path + QStringLiteral(".away")));
+    part->findChild<CanvasDocument *>()->addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    QTRY_VERIFY(!states.isEmpty());
+    QVERIFY(!states.constLast().at(0).toString().isEmpty());
+    QVERIFY(!QFile::exists(path));
+    QVERIFY(part->isModified());
+    QVERIFY(QFile::rename(path + QStringLiteral(".away"), path)); // the sync service is done
+    QTRY_VERIFY_WITH_TIMEOUT(!part->isModified(), 9000);
+    QVERIFY(states.constLast().at(0).toString().isEmpty());
+    QCOMPARE(readNote(path).value(QLatin1String("strokes")).toArray().size(), 1);
+    part->closeUrl();
+}
+
+void CanvasTest::drafts()
+{
+    const auto files = []() { return QDir(NoteDraft::folder()).entryList({QStringLiteral("*.okink.json")}, QDir::Files); };
+    for (const QString &path : NoteDraft::abandoned()) {
+        NoteDraft::discard(path); // of an earlier test run
+    }
+    QVERIFY(files().isEmpty());
+    std::unique_ptr<KParts::ReadWritePart> part(createCanvasPart(nullptr));
+    std::unique_ptr<KParts::ReadWritePart> other(createCanvasPart(nullptr));
+    for (KParts::ReadWritePart *each : {part.get(), other.get()}) {
+        setTimes(each, 100, 1500);
+        each->findChild<CanvasDocument *>()->addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    }
+    QTRY_COMPARE(files().size(), 2); // one each
+    QVERIFY(part->isModified()); // still has no file
+    QVERIFY(NoteDraft::abandoned().isEmpty()); // both are in use
+
+    // undone completely: nothing worth keeping
+    other->findChild<CanvasDocument *>()->undoStack()->undo();
+    QTRY_COMPARE(files().size(), 1);
+    // written again and gone without anybody being asked
+    other->findChild<CanvasDocument *>()->addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(20));
+    other->findChild<CanvasDocument *>()->addStroke(Ink::defaultBrush(Ink::Tool::Ballpoint), line(40));
+    QTRY_COMPARE(files().size(), 2);
+    other.reset();
+    QTRY_COMPARE(NoteDraft::abandoned().size(), 1);
+
+    std::unique_ptr<KParts::ReadWritePart> restored(createCanvasPart(nullptr));
+    bool ok = false;
+    const QString left = NoteDraft::abandoned().constFirst();
+    QVERIFY(QMetaObject::invokeMethod(restored.get(), "openDraft", Q_RETURN_ARG(bool, ok), Q_ARG(QString, left)));
+    QVERIFY(ok);
+    QVERIFY(NoteDraft::abandoned().isEmpty());
+    QCOMPARE(restored->findChild<CanvasDocument *>()->strokes().size(), 2);
+    QVERIFY(restored->isModified());
+    QVERIFY(restored->url().isEmpty());
+
+    // saved: the draft is gone
+    QTemporaryDir dir;
+    QVERIFY(restored->saveAs(QUrl::fromLocalFile(dir.filePath(QStringLiteral("s.okink.json")))));
+    QVERIFY(!restored->isModified());
+    QCOMPARE(files().size(), 1);
+    restored->closeUrl();
+    part->findChild<CanvasDocument *>()->undoStack()->undo();
+    QVERIFY(files().isEmpty());
 }
 
 QTEST_MAIN(CanvasTest)

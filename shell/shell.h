@@ -70,6 +70,7 @@ public:
     bool isValid() const;
 
     bool openDocument(const QUrl &url, const QString &serializedOptions);
+    void offerNoteDrafts(); ///< OkularInk: after a crash
 
 public Q_SLOTS:
     Q_SCRIPTABLE Q_NOREPLY void tryRaise(const QString &startupId);
@@ -105,6 +106,7 @@ protected:
 private Q_SLOTS:
     void fileOpen();
     void newNote(); // OkularInk
+    void slotNoteSaveState(const QString &problem); // OkularInk
 
     void slotUpdateFullScreen();
     void slotShowMenubar();
@@ -159,6 +161,7 @@ private:
     void applyOptionsToPart(QObject *part, const QString &serializedOptions);
     void connectPart(const KParts::ReadWritePart *part, bool isNote);
     // OkularInk: tabs hold either the Okular part or a note canvas
+    KParts::ReadWritePart *addNote();
     int appendTab(bool isNote, const QString &title);
     int replaceTabPart(int tab, bool isNote);
     void removeTab(int tab);
@@ -190,6 +193,9 @@ private:
     WelcomeScreen *m_welcomeScreen;
     QStackedWidget *m_centralStackedWidget;
     Sidebar *m_sidebar = nullptr;
+    // OkularInk: notes have no sidebar; this is what the other tabs get back
+    bool m_noteActive = false;
+    bool m_sidebarWanted = true;
 
     struct TabState {
         explicit TabState(KParts::ReadWritePart *p)

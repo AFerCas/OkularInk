@@ -57,6 +57,8 @@
 // local includes
 #include "../interfaces/viewerinterface.h"
 #include "canvaspartfactory.h" // OkularInk
+#include "notedraft.h" // OkularInk
+#include "toolbararrow.h" // OkularInk
 #include "kdocumentviewer.h"
 #include "shellutils.h"
 
@@ -80,6 +82,12 @@ static inline QString RecentFilesGroupKey()
 static inline QString GeneralGroupKey()
 {
     return QStringLiteral("General");
+}
+
+// OkularInk
+static QIcon noteIcon()
+{
+    return QIcon::fromTheme(QStringLiteral("okularink-fountain"), QIcon::fromTheme(QStringLiteral("draw-freehand")));
 }
 
 // OkularInk: KDE sees notes as plain JSON, so the file name decides
@@ -527,6 +535,11 @@ void Shell::openUrl(const QUrl &url, const QString &serializedOptions)
 // OkularInk
 void Shell::newNote()
 {
+    addNote();
+}
+
+KParts::ReadWritePart *Shell::addNote()
+{
     const bool wasWelcome = m_centralStackedWidget->currentWidget() == m_welcomeScreen;
     hideWelcomeScreen();
 
@@ -539,17 +552,57 @@ void Shell::newNote()
     } else {
         Shell *newShell = new Shell();
         newShell->show();
-        newShell->newNote();
-        return;
+        return newShell->addNote();
     }
     m_tabWidget->setTabText(tab, i18n("New Note"));
     m_tabs[tab].part->widget()->setFocus();
+    return m_tabs[tab].part;
+}
+
+void Shell::offerNoteDrafts()
+{
+    const QStringList drafts = NoteDraft::abandoned();
+    if (drafts.isEmpty()) {
+        return;
+    }
+    const int result = KMessageBox::questionTwoActionsCancel(this,
+                                                             i18np("OkularInk ended unexpectedly while a new note was not saved yet. Open it again?",
+                                                                   "OkularInk ended unexpectedly while %1 new notes were not saved yet. Open them again?",
+                                                                   drafts.size()),
+                                                             i18n("Unsaved Notes"),
+                                                             KGuiItem(i18n("Open")),
+                                                             KStandardGuiItem::del(),
+                                                             KGuiItem(i18n("Ask Later")));
+    for (const QString &path : drafts) {
+        if (result == KMessageBox::PrimaryAction) {
+            QMetaObject::invokeMethod(addNote(), "openDraft", Q_ARG(QString, path));
+        } else if (result == KMessageBox::SecondaryAction) {
+            NoteDraft::discard(path);
+        }
+    }
+}
+
+// Also for tabs that are not in front
+void Shell::slotNoteSaveState(const QString &problem)
+{
+    const int tab = findTabIndex(sender());
+    if (tab < 0) {
+        return;
+    }
+    const KParts::ReadWritePart *const part = m_tabs[tab].part;
+    const QString name = part->url().isEmpty() ? i18n("New Note") : part->url().fileName();
+    m_tabWidget->setTabText(tab, part->isModified() ? name + QLatin1String(" *") : name);
+    m_tabWidget->setTabToolTip(tab, problem.isEmpty() ? name : problem);
+    m_tabWidget->setTabIcon(tab, problem.isEmpty() ? noteIcon() : QIcon::fromTheme(QStringLiteral("dialog-warning")));
 }
 
 // An empty tab whose part may be reused or thrown away
 bool Shell::isPlaceholder(int tab) const
 {
-    const KParts::ReadWritePart *const part = m_tabs[tab].part;
+    KParts::ReadWritePart *const part = m_tabs[tab].part;
+    if (m_tabs[tab].isNote && part->url().isEmpty()) {
+        QMetaObject::invokeMethod(part, "saveOpenWork"); // a text or stroke that is not finished counts too
+    }
     return part->url().isEmpty() && !part->isModified();
 }
 
@@ -568,7 +621,7 @@ int Shell::appendTab(bool isNote, const QString &title)
     connectPart(state.part, isNote);
     m_tabWidget->addTab(state.part->widget(), title);
     if (isNote) {
-        m_tabWidget->setTabIcon(index, QIcon::fromTheme(QStringLiteral("okularink-fountain"), QIcon::fromTheme(QStringLiteral("draw-freehand"))));
+        m_tabWidget->setTabIcon(index, noteIcon());
     }
     updateTabBar();
     return index;
@@ -596,8 +649,10 @@ void Shell::removeTab(int tab)
     Okular::ViewerInterface *iPart = qobject_cast<Okular::ViewerInterface *>(part);
     Q_ASSERT(iPart);
     QWidget *sideContainer = iPart->getSideContainer();
-    m_sidebar->removeWidget(sideContainer);
-    connect(part, &QObject::destroyed, sideContainer, &QObject::deleteLater);
+    if (sideContainer) { // OkularInk: notes have none
+        m_sidebar->removeWidget(sideContainer);
+        connect(part, &QObject::destroyed, sideContainer, &QObject::deleteLater);
+    }
 
     part->deleteLater();
     m_tabs.removeAt(tab);
@@ -684,7 +739,7 @@ void Shell::writeSettings()
     sidebarGroup.writeEntry(SIDEBAR_LOCKED_KEY, m_sidebar->isLocked());
     // NOTE : Consider whether the m_showSidebarAction is checked, because
     // the sidebar can be forcibly hidden if the welcome screen is displayed
-    sidebarGroup.writeEntry(SIDEBAR_VISIBLE_KEY, m_sidebar->isVisibleTo(this) || m_showSidebarAction->isChecked());
+    sidebarGroup.writeEntry(SIDEBAR_VISIBLE_KEY, m_noteActive ? m_sidebarWanted : m_sidebar->isVisibleTo(this) || m_showSidebarAction->isChecked()); // OkularInk
 
     KConfigGroup group = KSharedConfig::openConfig()->group(DesktopEntryGroupKey());
     group.writeEntry("FullScreen", m_fullScreenAction->isChecked());
@@ -991,6 +1046,12 @@ QSize Shell::sizeHint() const
 
 bool Shell::queryClose()
 {
+    // OkularInk: whatever is answered below, and even if nobody answers, notes are safe
+    for (const TabState &tab : std::as_const(m_tabs)) {
+        if (tab.isNote) {
+            QMetaObject::invokeMethod(tab.part, "saveOpenWork");
+        }
+    }
     if (m_tabs.count() > 1) {
         const QString dontAskAgainName = QStringLiteral("ShowTabWarning");
         KMessageBox::ButtonCode dummy = KMessageBox::PrimaryAction;
@@ -1048,13 +1109,27 @@ void Shell::setActiveTab(int tab)
 
     // NOTE : createGUI(...) breaks the visibility of the sidebar, so we need
     // to save and restore it
-    const bool isSidebarVisible = m_sidebar->isVisible();
+    bool isSidebarVisible = m_sidebar->isVisible();
+    // OkularInk: a note has no sidebar, the other tabs get it back as it was
+    const bool isNote = m_tabs[tab].isNote;
+    const bool isWelcome = m_centralStackedWidget->currentWidget() == m_welcomeScreen;
+    if (isNote && !m_noteActive) {
+        m_sidebarWanted = isWelcome ? m_showSidebarAction->isChecked() : m_sidebar->isVisibleTo(this);
+    }
+    const bool leavesNote = !isNote && m_noteActive;
+    m_noteActive = isNote;
+    if (isNote) {
+        isSidebarVisible = false;
+    } else if (leavesNote) {
+        isSidebarVisible = m_sidebarWanted && !isWelcome;
+    }
     // OkularInk: a note has no annotation toolbar, and when it comes back it forgets its row
     const auto annotationToolBar = [this]() { return findChild<QToolBar *>(QStringLiteral("annotationToolBar"), Qt::FindDirectChildrenOnly); };
     if (QToolBar *bar = annotationToolBar()) {
         m_annotationToolBarBreak = toolBarBreak(bar);
     }
     createGUI(m_tabs[tab].part);
+    Ink::showToolBarArrows(this); // OkularInk
     if (QToolBar *bar = annotationToolBar(); bar && m_annotationToolBarBreak && !toolBarBreak(bar)) {
         insertToolBarBreak(bar);
     }
@@ -1064,19 +1139,23 @@ void Shell::setActiveTab(int tab)
     Okular::ViewerInterface *iPart = qobject_cast<Okular::ViewerInterface *>(m_tabs[tab].part);
     Q_ASSERT(iPart);
     QWidget *sideContainer = iPart->getSideContainer();
-    if (m_sidebar->indexOf(sideContainer) == -1) {
+    if (sideContainer && m_sidebar->indexOf(sideContainer) == -1) { // OkularInk: notes have none
         m_sidebar->addWidget(sideContainer);
         if (m_sidebar->maximumWidth() > sideContainer->maximumWidth()) {
             m_sidebar->setMaximumWidth(sideContainer->maximumWidth());
         }
     }
-    m_sidebar->setCurrentWidget(sideContainer);
+    if (sideContainer) { // OkularInk
+        m_sidebar->setCurrentWidget(sideContainer);
+    }
 
     m_showSidebarAction = m_tabs[tab].part->actionCollection()->action(QStringLiteral("show_leftpanel"));
     Q_ASSERT(m_showSidebarAction);
     m_showSidebarAction->disconnect(m_sidebar);
-    m_showSidebarAction->setChecked(m_sidebar->isVisibleTo(this));
-    connect(m_showSidebarAction, &QAction::triggered, m_sidebar, &Sidebar::setVisible);
+    m_showSidebarAction->setChecked(leavesNote ? m_sidebarWanted : m_sidebar->isVisibleTo(this)); // OkularInk
+    if (!isNote) { // OkularInk
+        connect(m_showSidebarAction, &QAction::triggered, m_sidebar, &Sidebar::setVisible);
+    }
 
     m_printAction->setEnabled(m_tabs[tab].printEnabled);
     m_closeAction->setEnabled(m_tabs[tab].closeEnabled);
@@ -1164,10 +1243,11 @@ void Shell::applyOptionsToPart(QObject *part, const QString &serializedOptions)
 void Shell::connectPart(const KParts::ReadWritePart *part, bool isNote)
 {
     // NOLINTBEGIN(clazy-old-style-connect);
-    // OkularInk: a note canvas has only these two
+    // OkularInk: a note canvas has only these
     if (isNote) {
         connect(part, SIGNAL(enableCloseAction(bool)), this, SLOT(setCloseEnabled(bool)));
         connect(part, SIGNAL(urlsDropped(QList<QUrl>)), this, SLOT(handleDroppedUrls(QList<QUrl>)));
+        connect(part, SIGNAL(saveStateChanged(QString)), this, SLOT(slotNoteSaveState(QString)));
         return;
     }
     // We're abusing the fact we know the part is our part here

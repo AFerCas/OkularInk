@@ -31,7 +31,6 @@
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QInputDialog>
-#include <QLabel>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
@@ -46,7 +45,8 @@
 
 namespace
 {
-constexpr int AutosaveDelay = 4000; // milliseconds after the last change
+constexpr int FirstRetry = 5000; // milliseconds, doubles with every failure
+constexpr int LongestRetry = 300000;
 constexpr const char *PenKeys[] = {"Ballpoint", "Fountain", "Pencil", "Marker", "Highlighter"}; // by Ink::Tool
 
 /** A round patch of colour, visible on light and dark toolbars. */
@@ -120,17 +120,6 @@ CanvasPart::CanvasPart(QObject *parent)
     setComponentName(QStringLiteral("okularinkcanvas"), i18n("OkularInk Notes"));
     setWidget(m_view);
 
-    QLabel *side = new QLabel(i18n("Handwritten note\n\n"
-                                   "Move: two fingers, wheel, middle button or Space and drag.\n\n"
-                                   "Zoom: pinch or Ctrl and wheel.\n\n"
-                                   "Shapes: keep the pen still at the end of a stroke.\n\n"
-                                   "Select: draw around something with the lasso or tap it. Right click for more.\n\n"
-                                   "Text: tap with the text tool. Tap a text to change it."));
-    side->setWordWrap(true);
-    side->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    side->setMargin(8);
-    m_side = side;
-
     for (const Ink::Tool tool : {Ink::Tool::Ballpoint, Ink::Tool::Fountain, Ink::Tool::Pencil, Ink::Tool::Marker, Ink::Tool::Highlighter}) {
         m_brushes.append(Ink::defaultBrush(tool));
     }
@@ -148,15 +137,22 @@ CanvasPart::CanvasPart(QObject *parent)
     connect(m_view, &CanvasView::zoomChanged, this, [this](int percent) { m_zoomAction->setText(i18nc("zoom level", "%1 %", percent)); });
 
     m_autosaveTimer.setSingleShot(true);
-    m_autosaveTimer.setInterval(AutosaveDelay);
     connect(&m_autosaveTimer, &QTimer::timeout, this, &CanvasPart::slotAutosave);
-    connect(m_document->undoStack(), &QUndoStack::indexChanged, &m_autosaveTimer, qOverload<>(&QTimer::start));
-    connect(m_document->undoStack(), &QUndoStack::cleanChanged, this, [this](bool clean) {
-        setModified(!clean);
-        if (!clean) {
-            Q_EMIT enableCloseAction(true);
+    connect(m_document->undoStack(), &QUndoStack::indexChanged, this, &CanvasPart::noteChanged);
+    connect(m_document->undoStack(), &QUndoStack::cleanChanged, this, &CanvasPart::updateModified);
+    connect(m_view, &CanvasView::textEdited, this, &CanvasPart::noteChanged);
+    connect(m_document, &CanvasDocument::backgroundSaved, this, &CanvasPart::autosaved);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive && wantsSaving()) {
+            m_autosaveTimer.start(0);
         }
-        updateCaption();
+    });
+    connect(qGuiApp, &QGuiApplication::commitDataRequest, this, &CanvasPart::saveOpenWork, Qt::DirectConnection); // the computer shuts down
+    connect(m_view, &CanvasView::textStyleChanged, this, [this](double size, const QColor &color, bool bold) {
+        m_textSize = size;
+        m_textColor = color;
+        m_textBold = bold;
+        updateTools();
     });
     connect(m_document, &CanvasDocument::changed, this, [this]() {
         const QList<QAction *> actions = m_backgroundGroup->actions();
@@ -174,13 +170,7 @@ CanvasPart::CanvasPart(QObject *parent)
     selectPen(Ink::Tool::Ballpoint);
 }
 
-CanvasPart::~CanvasPart()
-{
-    // once shown in the shell's sidebar it has a parent and the shell deletes it
-    if (m_side && !m_side->parentWidget()) {
-        delete m_side.data();
-    }
-}
+CanvasPart::~CanvasPart() = default;
 
 void CanvasPart::setupActions()
 {
@@ -212,6 +202,17 @@ void CanvasPart::setupActions()
     addSelectionAction("canvas_delete", i18n("Delete"), QIcon::fromTheme(QStringLiteral("edit-delete")), [this]() { m_view->deleteSelection(); });
     addSelectionAction("canvas_thinner", i18n("Thinner"), themeIcon("okularink-thinner", "format-font-size-less"), [this]() { m_view->thickenSelection(1 / 1.25); });
     addSelectionAction("canvas_thicker", i18n("Thicker"), themeIcon("okularink-thicker", "format-font-size-more"), [this]() { m_view->thickenSelection(1.25); });
+    m_boldAction = ac->addAction(QStringLiteral("canvas_bold"));
+    m_boldAction->setText(i18n("Bold"));
+    m_boldAction->setIcon(QIcon::fromTheme(QStringLiteral("format-text-bold")));
+    m_boldAction->setCheckable(true);
+    m_boldAction->setPriority(QAction::LowPriority);
+    ac->setDefaultShortcut(m_boldAction, QKeySequence(Qt::CTRL | Qt::Key_B));
+    connect(m_boldAction, &QAction::triggered, this, &CanvasPart::applyBold);
+    QAction *help = ac->addAction(QStringLiteral("canvas_help"));
+    help->setText(i18n("Canvas Help"));
+    help->setIcon(QIcon::fromTheme(QStringLiteral("help-hint")));
+    connect(help, &QAction::triggered, this, &CanvasPart::slotHelp);
     KStandardAction::zoomIn(this, SLOT(slotZoomIn()), ac);
     KStandardAction::zoomOut(this, SLOT(slotZoomOut()), ac);
     QAction *actualSize = KStandardAction::actualSize(this, SLOT(slotActualSize()), ac);
@@ -390,12 +391,8 @@ void CanvasPart::setupActions()
         action->setPriority(QAction::LowPriority);
     }
 
-    // the shell connects this one to its sidebar
-    QAction *sidebar = ac->addAction(QStringLiteral("show_leftpanel"));
-    sidebar->setText(i18n("Show S&idebar"));
-    sidebar->setIcon(QIcon::fromTheme(QStringLiteral("view-sidetree")));
-    sidebar->setCheckable(true);
-    ac->setDefaultShortcut(sidebar, QKeySequence(Qt::Key_F7));
+    // the shell expects this one; a note has no sidebar, so it is in no menu
+    ac->addAction(QStringLiteral("show_leftpanel"))->setCheckable(true);
 
     setXML(QString::fromLatin1(R"(<!DOCTYPE gui SYSTEM "kpartgui.dtd">
 <gui name="okularinkcanvas" version="1" translationDomain="okular">
@@ -414,6 +411,7 @@ void CanvasPart::setupActions()
    <Action name="edit_paste"/>
    <Action name="canvas_duplicate"/>
    <Action name="canvas_delete"/>
+   <Action name="canvas_bold"/>
    <Action name="edit_select_all"/>
    <Separator/>
    <Action name="canvas_insert_image"/>
@@ -427,8 +425,8 @@ void CanvasPart::setupActions()
    <Separator/>
    <Action name="canvas_background"/>
   </Menu>
-  <Menu name="settings"><text>&amp;Settings</text>
-   <Action name="show_leftpanel" group="show_merge"/>
+  <Menu name="help"><text>&amp;Help</text>
+   <Action name="canvas_help" group="about_merge"/>
   </Menu>
  </MenuBar>
  <ToolBar name="mainToolBar"><text>Main Toolbar</text>
@@ -454,10 +452,11 @@ void CanvasPart::setupActions()
   <Action name="canvas_color_7"/>
   <Action name="canvas_color"/>
   <Action name="canvas_width"/>
+  <Action name="canvas_bold"/>
   <Separator/>
-  <Action name="canvas_zoom"/>
   <Action name="canvas_background"/>
   <Action name="canvas_insert"/>
+  <Action name="canvas_zoom"/>
  </ToolBar>
 </gui>
 )"));
@@ -471,13 +470,17 @@ QWidget *CanvasPart::createSelectionBar()
     QHBoxLayout *layout = new QHBoxLayout(bar);
     layout->setContentsMargins(3, 2, 3, 2);
     layout->setSpacing(0);
-    const auto addButton = [bar, layout](QAction *action) {
+    const auto addButton = [this, bar, layout](QAction *action) {
         QToolButton *button = new QToolButton(bar);
         button->setDefaultAction(action);
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
         button->setIconSize(QSize(20, 20));
+        if (action == m_boldAction) {
+            button->setVisible(false);
+            connect(m_view, &CanvasView::selectionChanged, button, [this, button]() { button->setVisible(m_view->selectionHasText()); });
+        }
         layout->addWidget(button);
         return button;
     };
@@ -486,7 +489,7 @@ QWidget *CanvasPart::createSelectionBar()
         addButton(action);
     }
     const KActionCollection *ac = actionCollection();
-    for (const char *name : {"canvas_thinner", "canvas_thicker", "canvas_duplicate", "canvas_delete"}) {
+    for (const char *name : {"canvas_thinner", "canvas_thicker", "canvas_bold", "canvas_duplicate", "canvas_delete"}) {
         addButton(ac->action(QString::fromLatin1(name)));
     }
     QAction *more = new QAction(QIcon::fromTheme(QStringLiteral("overflow-menu")), i18n("More"), bar);
@@ -513,6 +516,7 @@ void CanvasPart::slotMenu(QPoint globalPos, QPointF pos)
         menu.addAction(m_colorAction);
         menu.addAction(ac->action(QStringLiteral("canvas_thinner")));
         menu.addAction(ac->action(QStringLiteral("canvas_thicker")));
+        menu.addAction(m_boldAction);
     }
     menu.addSeparator();
     menu.addAction(ac->action(QStringLiteral("edit_select_all")));
@@ -537,11 +541,12 @@ void CanvasPart::loadSettings()
     }
     m_textColor = group.readEntry("Text Color", m_textColor);
     m_textSize = std::clamp(group.readEntry("Text Size", m_textSize), 4.0, 400.0);
+    m_textBold = group.readEntry("Text Bold", m_textBold);
     m_eraserSize = group.readEntry("Eraser Size", m_eraserSize);
     m_eraseWhole = group.readEntry("Erase Whole Strokes", m_eraseWhole);
     m_document->setDefaultPaper(group.readEntry("Background", QStringLiteral("plain")), group.readEntry("Black Paper", false));
     m_view->setBrush(m_brushes.at(static_cast<int>(m_tool)));
-    m_view->setTextStyle(m_textSize, m_textColor);
+    m_view->setTextStyle(m_textSize, m_textColor, m_textBold);
     applyEraser();
     updateTools();
 }
@@ -556,6 +561,7 @@ void CanvasPart::saveSettings()
     }
     group.writeEntry("Text Color", m_textColor);
     group.writeEntry("Text Size", m_textSize);
+    group.writeEntry("Text Bold", m_textBold);
     group.writeEntry("Eraser Size", m_eraserSize);
     group.writeEntry("Erase Whole Strokes", m_eraseWhole);
     group.sync();
@@ -587,12 +593,24 @@ void CanvasPart::applyColor(const QColor &color)
     }
     if (m_view->mode() == CanvasView::Mode::Text) {
         m_textColor = color;
-        m_view->setTextStyle(m_textSize, m_textColor);
+        m_view->setTextStyle(m_textSize, m_textColor, m_textBold);
         updateTools();
     } else {
         m_brushes[static_cast<int>(m_tool)].color = color;
         selectPen(m_tool); // from the eraser or lasso back to writing
     }
+    saveSettings();
+}
+
+void CanvasPart::applyBold(bool bold)
+{
+    if (m_view->hasSelection()) {
+        m_view->boldSelection(bold);
+        return;
+    }
+    m_textBold = bold;
+    m_view->setTextStyle(m_textSize, m_textColor, m_textBold);
+    updateTools();
     saveSettings();
 }
 
@@ -620,6 +638,8 @@ void CanvasPart::updateTools()
         action->setEnabled(selected);
     }
     const bool text = m_view->mode() == CanvasView::Mode::Text;
+    m_boldAction->setVisible(selected ? m_view->selectionHasText() : text);
+    m_boldAction->setChecked(selected ? m_view->isSelectionBold() : m_textBold);
     const QColor current = text ? m_textColor : m_brushes.at(static_cast<int>(m_tool)).color;
     const QList<QAction *> colors = m_colorGroup->actions();
     for (QAction *action : colors) {
@@ -650,7 +670,7 @@ void CanvasPart::rebuildWidthMenu()
             QTimer::singleShot(0, this, [this, size, text]() {
                 if (text) {
                     m_textSize = size;
-                    m_view->setTextStyle(m_textSize, m_textColor);
+                    m_view->setTextStyle(m_textSize, m_textColor, m_textBold);
                     updateTools();
                 } else {
                     m_brushes[static_cast<int>(m_tool)].size = size;
@@ -661,6 +681,20 @@ void CanvasPart::rebuildWidthMenu()
         });
         m_widthAction->addAction(action);
     }
+}
+
+void CanvasPart::slotHelp()
+{
+    KMessageBox::information(widget(),
+                             i18n("<p><b>Move</b> the paper with two fingers, the wheel, the middle button or Space and drag. "
+                                  "<b>Zoom</b> by pinching or with Ctrl and the wheel; Ctrl+9 shows everything.</p>"
+                                  "<p><b>Shapes:</b> keep the pen still at the end of a stroke. A line, rectangle, triangle, ellipse or arrow becomes straight.</p>"
+                                  "<p><b>Select:</b> draw around something with the lasso or tap it. Drag it to move it, a corner to change its size, "
+                                  "the round arrow to turn it. Right click for more.</p>"
+                                  "<p><b>Text:</b> tap with the text tool, or tap a text to change it. A hyphen or star and a space begin a list. Ctrl+B is bold.</p>"
+                                  "<p><b>Insert Space:</b> drag up or down to make or remove room below a line.</p>"
+                                  "<p>A note that has a file saves itself.</p>"),
+                             i18n("Canvas Help"));
 }
 
 void CanvasPart::slotColor()
@@ -795,6 +829,23 @@ bool CanvasPart::openFile()
         return false;
     }
     m_view->resetView();
+    updateModified();
+    return true;
+}
+
+bool CanvasPart::openDraft(const QString &path)
+{
+    if (!m_draft.adopt(path)) {
+        return false; // another window has it by now
+    }
+    QString error;
+    if (!m_document->loadDraft(path, &error)) {
+        m_draft.release();
+        KMessageBox::error(widget(), i18n("Could not open %1. Reason: %2", path, error));
+        return false;
+    }
+    m_view->resetView();
+    updateModified();
     return true;
 }
 
@@ -808,8 +859,20 @@ bool CanvasPart::closeUrl(bool promptToSave)
     if (promptToSave && !queryClose()) {
         return false;
     }
+    m_document->finishSaving();
+    if (!promptToSave && !m_discarded && localFilePath().isEmpty() && m_document->isUnsaved()) {
+        QString error;
+        m_document->saveDraft(m_draft.path(), &error); // nobody was asked, so it is offered at the next start
+        m_draft.release();
+    } else {
+        m_draft.remove();
+    }
+    m_autosaveTimer.stop();
+    m_unsavedSince.invalidate();
+    m_failures = 0;
+    m_discarded = false;
     m_autosaveBlocked = false;
-    m_view->setNotice(QString());
+    setProblem(QString());
     // no interaction is finished here: after "discard" nothing may be added
     m_document->clear();
     m_view->resetView();
@@ -824,6 +887,8 @@ bool CanvasPart::closeUrl(bool promptToSave)
 bool CanvasPart::queryClose()
 {
     m_view->finishInteraction();
+    m_document->finishSaving();
+    updateModified();
     if (!isReadWrite() || !isModified() || autosave()) {
         return true;
     }
@@ -833,6 +898,7 @@ bool CanvasPart::queryClose()
     case KMessageBox::PrimaryAction:
         return save() && !isModified();
     case KMessageBox::SecondaryAction:
+        m_discarded = true;
         return true;
     default:
         return false;
@@ -842,27 +908,36 @@ bool CanvasPart::queryClose()
 bool CanvasPart::write(const QString &path, bool overwrite)
 {
     QString error;
+    bool missing = false;
     switch (m_document->save(path, overwrite, &error)) {
     case CanvasDocument::SaveResult::Ok:
         setUrl(QUrl::fromLocalFile(path));
         setLocalFilePath(path);
-        setModified(false);
+        m_draft.remove();
         m_autosaveBlocked = false;
-        m_view->setNotice(QString());
+        m_failures = 0;
+        m_autosaveTimer.stop();
+        m_unsavedSince.invalidate();
+        setProblem(QString());
+        updateModified();
         updateCaption();
         return true;
     case CanvasDocument::SaveResult::Error:
         KMessageBox::error(widget(), i18n("Could not save %1: %2", path, error));
         return false;
+    case CanvasDocument::SaveResult::Missing:
+        missing = true;
+        break;
     case CanvasDocument::SaveResult::Conflict:
         break;
     }
     // "Save As" is the first button so that Enter does not destroy the other version
     const int result = KMessageBox::warningTwoActionsCancel(widget(),
-                                                            i18n("\"%1\" was changed by another program since you opened it.", QFileInfo(path).fileName()),
-                                                            i18n("File Changed"),
+                                                            missing ? i18n("\"%1\" is no longer there. It was renamed, moved or deleted since you opened it.", QFileInfo(path).fileName())
+                                                                    : i18n("\"%1\" was changed by another program since you opened it.", QFileInfo(path).fileName()),
+                                                            missing ? i18n("File Missing") : i18n("File Changed"),
                                                             KGuiItem(i18n("Save As...")),
-                                                            KGuiItem(i18n("Overwrite")));
+                                                            KGuiItem(missing ? i18n("Save Here Again") : i18n("Overwrite")));
     switch (result) {
     case KMessageBox::PrimaryAction:
         return saveWithDialog();
@@ -873,36 +948,125 @@ bool CanvasPart::write(const QString &path, bool overwrite)
     }
 }
 
-bool CanvasPart::autosave()
+void CanvasPart::updateModified()
 {
-    if (localFilePath().isEmpty() || !isModified() || m_autosaveBlocked) {
-        return !isModified();
-    }
-    QString error;
-    switch (m_document->save(localFilePath(), false, &error)) {
-    case CanvasDocument::SaveResult::Ok:
-        setModified(false);
-        m_view->setNotice(QString());
+    const bool unsaved = m_document->isUnsaved();
+    if (unsaved != isModified()) {
+        setModified(unsaved);
         updateCaption();
-        return true;
-    case CanvasDocument::SaveResult::Conflict:
-        m_autosaveBlocked = true;
-        m_view->setNotice(i18n("Not saved: another program changed this file. Press Ctrl+S to decide which version to keep."));
-        break;
-    case CanvasDocument::SaveResult::Error:
-        m_view->setNotice(i18n("Could not save automatically: %1", error)); // the next change tries again
-        break;
     }
-    return false;
+    if (unsaved) {
+        Q_EMIT enableCloseAction(true);
+    }
+}
+
+void CanvasPart::setProblem(const QString &problem)
+{
+    m_view->setNotice(problem);
+    Q_EMIT saveStateChanged(problem);
+}
+
+void CanvasPart::setAutosaveTimes(int delay, int maximum)
+{
+    m_autosaveDelay = delay;
+    m_autosaveMaximum = maximum;
+}
+
+bool CanvasPart::wantsSaving() const
+{
+    return m_document->isUnsaved() && m_document->needsSave() && !m_autosaveBlocked;
+}
+
+/** By the user, also undoing and every key while typing. */
+void CanvasPart::noteChanged()
+{
+    m_discarded = false;
+    updateModified();
+    if (localFilePath().isEmpty() && !m_document->isUnsaved()) {
+        m_document->finishSaving();
+        m_draft.remove(); // everything was undone
+    }
+    scheduleAutosave();
+}
+
+void CanvasPart::scheduleAutosave()
+{
+    if (!wantsSaving()) {
+        m_autosaveTimer.stop();
+        m_unsavedSince.invalidate();
+        return;
+    }
+    if (!m_unsavedSince.isValid()) {
+        m_unsavedSince.start();
+    }
+    // called between two strokes, so 0 does not interrupt one
+    m_autosaveTimer.start(int(std::clamp<qint64>(m_autosaveMaximum - m_unsavedSince.elapsed(), 0, m_autosaveDelay)));
 }
 
 void CanvasPart::slotAutosave()
 {
-    if (m_view->isBusy()) {
-        m_autosaveTimer.start(); // not in the middle of a stroke or a word
-    } else {
-        autosave();
+    if (!wantsSaving()) {
+        return;
     }
+    if (m_view->isBusy() || m_document->isSaving()) {
+        m_autosaveTimer.start(300); // not in the middle of a stroke
+        return;
+    }
+    m_unsavedSince.invalidate();
+    if (!localFilePath().isEmpty()) {
+        m_document->saveInBackground();
+    } else if (const QString path = m_draft.path(); !path.isEmpty()) {
+        m_document->saveDraftInBackground(path);
+    } else {
+        autosaved(CanvasDocument::SaveResult::Error, NoteDraft::folder());
+    }
+}
+
+/** Takes the outcome of a save nobody asked for into account. */
+bool CanvasPart::autosaved(CanvasDocument::SaveResult result, const QString &error)
+{
+    updateModified();
+    if (result == CanvasDocument::SaveResult::Ok) {
+        m_failures = 0;
+        setProblem(QString());
+        scheduleAutosave(); // something may have been added meanwhile
+        return true;
+    }
+    if (result == CanvasDocument::SaveResult::Conflict) {
+        m_autosaveBlocked = true;
+        setProblem(i18n("Not saved: another program changed this file. Press Ctrl+S to decide which version to keep."));
+        return false;
+    }
+    if (result == CanvasDocument::SaveResult::Missing) {
+        setProblem(i18n("Not saved: this file was renamed, moved or deleted. Press Ctrl+S to decide where to save."));
+    } else {
+        setProblem(i18n("Could not save automatically: %1", error));
+    }
+    // it may be locked, or a sync service is just replacing it
+    m_autosaveTimer.start(std::min(FirstRetry << std::min(m_failures, 6), LongestRetry));
+    ++m_failures;
+    return false;
+}
+
+bool CanvasPart::autosave()
+{
+    m_document->finishSaving();
+    if (wantsSaving()) {
+        QString error;
+        if (!localFilePath().isEmpty()) {
+            autosaved(m_document->save(localFilePath(), false, &error), error);
+        } else if (const QString path = m_draft.path(); !path.isEmpty()) {
+            const bool ok = m_document->saveDraft(path, &error);
+            autosaved(ok ? CanvasDocument::SaveResult::Ok : CanvasDocument::SaveResult::Error, error);
+        }
+    }
+    return !m_document->isUnsaved();
+}
+
+void CanvasPart::saveOpenWork()
+{
+    m_view->finishInteraction();
+    autosave();
 }
 
 bool CanvasPart::saveWithDialog()
@@ -969,7 +1133,7 @@ void CanvasPart::guiActivateEvent(KParts::GUIActivateEvent *event)
         updateCaption();
     } else if (widget()) {
         m_view->finishInteraction();
-        autosave();
+        slotAutosave();
     }
 }
 
@@ -1036,7 +1200,7 @@ bool CanvasPart::openNewFilesInTabs() const
 
 QWidget *CanvasPart::getSideContainer() const
 {
-    return m_side;
+    return nullptr; // the paper gets the whole window
 }
 
 bool CanvasPart::activateTabIfAlreadyOpenFile() const
