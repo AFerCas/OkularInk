@@ -281,7 +281,8 @@ private Q_SLOTS:
                 QVERIFY(box.contains(QPointF(30, 30)));
                 QVERIFY(box.width() >= 0.5 && box.height() >= 0.5);
                 QVERIFY(box.width() < brush.size * 2 + 1 && box.height() < brush.size * 2 + 1);
-                QVERIFY(Ink::hit(lanes, QPointF(30, 30), QPointF(30, 30), 0.5));
+                Ink::Lanes rubbed = lanes;
+                QVERIFY(Ink::erase(&rubbed, QPointF(30, 30), QPointF(30, 30), 0.5));
             }
         }
     }
@@ -315,19 +316,96 @@ private Q_SLOTS:
         }
     }
 
-    void hitTesting()
+    void eraseLanes()
     {
-        Ink::Lanes lanes;
-        lanes.penWidth = 2;
-        lanes.paths.append(QPolygonF() << QPointF(0, 0) << QPointF(10, 0));
-        QVERIFY(Ink::hit(lanes, {5, -5}, {5, 5}, 0)); // crossing
-        QVERIFY(Ink::hit(lanes, {5, 0.9}, {5, 0.9}, 0)); // inside the pen width
-        QVERIFY(!Ink::hit(lanes, {5, 1.1}, {5, 1.1}, 0));
-        QVERIFY(Ink::hit(lanes, {0, 3}, {10, 3}, 2.01)); // parallel
-        QVERIFY(!Ink::hit(lanes, {0, 3}, {10, 3}, 1.99));
-        QVERIFY(Ink::hit(lanes, {13, 0}, {20, 0}, 2.01)); // collinear, beyond the end
-        QVERIFY(!Ink::hit(lanes, {13, 0}, {20, 0}, 1.99));
-        QVERIFY(!Ink::hit(Ink::Lanes(), {0, 0}, {1, 1}, 5));
+        Ink::Lanes line;
+        line.penWidth = 1;
+        line.paths = {QPolygonF() << QPointF(0, 0) << QPointF(100, 0), QPolygonF() << QPointF(0, 50) << QPointF(100, 50)};
+
+        // across the middle: exactly the eraser's width is gone, the other lane is untouched
+        Ink::Lanes lanes = line;
+        QVERIFY(Ink::erase(&lanes, {50, -10}, {50, 10}, 5));
+        QCOMPARE(lanes.paths.size(), 3);
+        QCOMPARE(lanes.paths.at(0), QPolygonF() << QPointF(0, 0) << QPointF(45, 0));
+        QCOMPARE(lanes.paths.at(1), QPolygonF() << QPointF(55, 0) << QPointF(100, 0));
+        QCOMPARE(lanes.paths.at(2), line.paths.at(1));
+
+        // a second pass over the same place finds nothing
+        QVERIFY(!Ink::erase(&lanes, {50, -10}, {50, 10}, 4.9));
+        QCOMPARE(lanes.paths.size(), 3);
+
+        // a tap beside the line only takes the chord
+        lanes = line;
+        QVERIFY(Ink::erase(&lanes, {50, 3}, {50, 3}, 5));
+        QCOMPARE(lanes.paths.at(0).last(), QPointF(46, 0));
+        QCOMPARE(lanes.paths.at(1).first(), QPointF(54, 0));
+
+        // along the line, over an end
+        lanes = line;
+        QVERIFY(Ink::erase(&lanes, {60, 1}, {120, 1}, 5));
+        QCOMPARE(lanes.paths.size(), 2);
+        QVERIFY(std::abs(lanes.paths.at(0).last().x() - (60 - std::sqrt(24.0))) < 1e-9);
+
+        // misses
+        lanes = line;
+        QVERIFY(!Ink::erase(&lanes, {50, 6}, {80, 6}, 5));
+        QVERIFY(!Ink::erase(&lanes, {110, 0}, {120, 0}, 5));
+        QVERIFY(lanes.paths == line.paths);
+        Ink::Lanes nothing;
+        QVERIFY(!Ink::erase(&nothing, {0, 0}, {1, 1}, 5));
+
+        // all of it
+        lanes = line;
+        QVERIFY(Ink::erase(&lanes, {0, 0}, {100, 0}, 5));
+        QVERIFY(Ink::erase(&lanes, {0, 50}, {100, 50}, 5));
+        QVERIFY(lanes.paths.isEmpty());
+    }
+
+    void eraseEveryTool()
+    {
+        const QRectF area(0, 0, 90, 40);
+        for (const Ink::Tool tool : allTools) {
+            const Ink::Brush brush = Ink::defaultBrush(tool);
+            const QList<Ink::Sample> samples = straight(60); // x from 10 to 70
+            Ink::Lanes lanes = Ink::makeLanes(brush, samples);
+            QVERIFY(Ink::erase(&lanes, {40, 0}, {40, 40}, 8));
+            QVERIFY(wellFormed(lanes));
+
+            QList<QList<Ink::Sample>> pieces;
+            QVERIFY(Ink::erase(brush, samples, {40, 0}, {40, 40}, 8, &pieces));
+            QCOMPARE(pieces.size(), 2);
+            Ink::Lanes both = Ink::makeLanes(brush, pieces.at(0));
+            both.paths += Ink::makeLanes(brush, pieces.at(1)).paths;
+
+            for (const Ink::Lanes &left : {lanes, both}) {
+                const QImage image = render(left, area);
+                for (double x = 32.6; x < 47.4; x += 0.8) {
+                    QVERIFY2(column(image, area, x).width < 0.05, qPrintable(Ink::toolId(tool)));
+                }
+                QVERIFY2(column(image, area, 20).width > 0.2, qPrintable(Ink::toolId(tool)));
+                QVERIFY2(column(image, area, 60).width > 0.2, qPrintable(Ink::toolId(tool)));
+            }
+        }
+    }
+
+    void erasePieces()
+    {
+        const Ink::Brush brush = Ink::defaultBrush(Ink::Tool::Ballpoint);
+        QList<QList<Ink::Sample>> pieces;
+        const QList<Ink::Sample> two = {{QPointF(0, 0), 0.0}, {QPointF(100, 0), 1.0}};
+        QVERIFY(Ink::erase(brush, two, {50, 0}, {50, 0}, 10 - brush.size / 2, &pieces));
+        QCOMPARE(pieces.size(), 2);
+        QCOMPARE(pieces.at(0).last().pos, QPointF(40, 0));
+        QCOMPARE(pieces.at(0).last().pressure, 0.4);
+        QCOMPARE(pieces.at(1).first().pressure, 0.6);
+        // a dot
+        QVERIFY(!Ink::erase(brush, {{QPointF(5, 5), 0.5}}, {50, 5}, {60, 5}, 5, &pieces));
+        QVERIFY(Ink::erase(brush, {{QPointF(5, 5), 0.5}}, {5, 0}, {5, 9}, 5, &pieces));
+        QVERIFY(pieces.isEmpty());
+        // a pen that rests repeats its point
+        const QList<Ink::Sample> resting = {{QPointF(0, 0), 0.5}, {QPointF(0, 0), 0.5}, {QPointF(30, 0), 0.5}, {QPointF(30, 0), 0.5}};
+        QVERIFY(Ink::erase(brush, resting, {0, 0}, {0, 0}, 5, &pieces));
+        QCOMPARE(pieces.size(), 1);
     }
 
     void pointLimits()

@@ -707,7 +707,6 @@ void PopplerAnnotationProxy::notifyAddition(Okular::Annotation *okl_ann, int pag
 void PopplerAnnotationProxy::notifyModification(const Okular::Annotation *okl_ann, int page, bool appearanceChanged)
 {
     Q_UNUSED(page);
-    Q_UNUSED(appearanceChanged);
 
     Poppler::Annotation *ppl_ann = qvariant_cast<Poppler::Annotation *>(okl_ann->nativeId());
 
@@ -720,6 +719,12 @@ void PopplerAnnotationProxy::notifyModification(const Okular::Annotation *okl_an
     if (okl_ann->flags() & (Okular::Annotation::BeingMoved | Okular::Annotation::BeingResized)) {
         // Okular ui already renders the annotation on its own
         ppl_ann->setFlags(Poppler::Annotation::Hidden);
+        return;
+    }
+
+    // OkularInk: shown again as it was, without rewriting ink that other programs made
+    if (!appearanceChanged && (ppl_ann->flags() & Poppler::Annotation::Hidden)) {
+        ppl_ann->setFlags(static_cast<Poppler::Annotation::Flags>(maskExportedFlags(okl_ann->flags())));
         return;
     }
 

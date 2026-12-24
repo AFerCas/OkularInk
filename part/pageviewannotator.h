@@ -14,7 +14,7 @@
 
 #include "annotationtools.h"
 #include "core/annotations.h"
-#include "inkbrush.h" // OkularInk
+#include "inkengine.h" // OkularInk
 #include "pageviewutils.h"
 #include "signaturepartutils.h"
 
@@ -175,11 +175,7 @@ private:
     // OkularInk
     struct PendingStroke {
         PageViewItem *item;
-        QString name;
-        Ink::Brush brush;
-        Ink::Lanes lanes;
-        quint64 renderSerial; ///< renders started after this one show the stroke
-        Okular::NormalizedRect boundary; ///< to notice that it was moved
+        InkRepaint ink;
     };
     InkEngine *inkEngine() const;
     void updateContentRect(const QRect &rect);

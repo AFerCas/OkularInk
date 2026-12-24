@@ -86,6 +86,7 @@ private:
     int m_pageNumber;
     QDomNode m_prevProperties;
     QDomNode m_newProperties;
+    bool m_quiet = false; // OkularInk: do not scroll on the first redo()
 };
 
 class TranslateAnnotationCommand : public OkularUndoCommand

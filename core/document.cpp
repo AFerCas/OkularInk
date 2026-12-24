@@ -3552,6 +3552,23 @@ void Document::endUndoMacro()
     d->m_undoStack->endMacro();
 }
 
+void Document::redrawAnnotations(int page, const QList<Annotation *> &annotations)
+{
+    const Okular::SaveInterface *iface = qobject_cast<Okular::SaveInterface *>(d->m_generator);
+    AnnotationProxy *proxy = iface ? iface->annotationProxy() : nullptr;
+    bool external = false;
+    for (const Annotation *annotation : annotations) {
+        if (proxy && proxy->supports(AnnotationProxy::Modification)) {
+            proxy->notifyModification(annotation, page, false);
+        }
+        external = external || (annotation->flags() & Annotation::ExternallyDrawn);
+    }
+    d->notifyAnnotationChanges(page);
+    if (external) {
+        d->refreshPixmaps(page);
+    }
+}
+
 quint64 Document::renderSerial() const
 {
     return d->m_renderSerial;

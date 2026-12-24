@@ -4,11 +4,14 @@
 */
 
 #include <QDomDocument>
+#include <QMimeDatabase>
 #include <QTest>
 
 #include "../core/annotations.h"
+#include "../core/document.h"
 #include "../core/page.h"
 #include "../part/inkengine.h"
+#include "../settings_core.h"
 
 class InkEngineTest : public QObject
 {
@@ -17,6 +20,8 @@ class InkEngineTest : public QObject
 private Q_SLOTS:
     void testStroke_data();
     void testStroke();
+    void testEraser_data();
+    void testEraser();
 };
 
 void InkEngineTest::testStroke_data()
@@ -54,6 +59,105 @@ void InkEngineTest::testStroke()
     QCOMPARE(ink->style().width(), engine.finishedLanes().penWidth);
     const Okular::NormalizedRect rect = ink->boundingRectangle();
     QVERIFY(rect.left < 0.5 && rect.right > x && rect.top < 0.5 && rect.bottom > 0.5);
+}
+
+void InkEngineTest::testEraser_data()
+{
+    QTest::addColumn<int>("rotation");
+    for (int rotation = 0; rotation < 4; ++rotation) {
+        QTest::newRow(qPrintable(QString::number(rotation * 90))) << rotation;
+    }
+}
+
+void InkEngineTest::testEraser()
+{
+    QFETCH(int, rotation);
+
+    Okular::SettingsCore::instance(QStringLiteral("inkenginetest"));
+    Okular::Document document(nullptr);
+    const QString file = QStringLiteral(KDESRCDIR "data/file1.pdf");
+    QCOMPARE(document.openDocument(file, QUrl(), QMimeDatabase().mimeTypeForFile(file)), Okular::Document::OpenSuccess);
+    document.setRotation(rotation);
+    const Okular::Page *page = document.page(0);
+    const QSizeF size = page->sizeInPoints();
+
+    const AnnotatorEngine::Modifiers modifiers;
+    const auto drag = [&](InkEngine &engine, QPointF from, QPointF to) {
+        const auto send = [&](AnnotatorEngine::EventType type, QPointF p) { engine.event(type, AnnotatorEngine::Left, modifiers, p.x(), p.y(), size.width(), size.height(), page); };
+        send(AnnotatorEngine::Press, from);
+        send(AnnotatorEngine::Move, (from + to) / 2);
+        send(AnnotatorEngine::Release, to);
+        const QList<Okular::Annotation *> made = engine.end();
+        for (Okular::Annotation *annotation : made) {
+            document.addPageAnnotation(0, annotation);
+        }
+    };
+    /** Ink in the displayed page: how much there is left of, inside and right of the erased strip. */
+    const auto count = [&](const Okular::Annotation *annotation) {
+        QList<int> n {0, 0, 0};
+        const auto paths = static_cast<const Okular::InkAnnotation *>(annotation)->transformedInkPaths();
+        for (const auto &path : paths) {
+            for (const Okular::NormalizedPoint &p : path) {
+                const double x = (p.x - 0.5) * size.width();
+                ++n[x < -7.9 ? 0 : x > 7.9 ? 2 : 1];
+                if (std::abs(p.y - 0.3) * size.height() > 3) {
+                    return QList<int>(); // moved somewhere else
+                }
+            }
+        }
+        return n;
+    };
+
+    QDomDocument xml;
+    QVERIFY(bool(xml.setContent(QStringLiteral("<engine type=\"InkPen\" pen=\"ballpoint\"><annotation type=\"Ink\" color=\"#ff0000\" width=\"2\"/></engine>"))));
+    InkPenEngine pen(xml.documentElement(), &document);
+    drag(pen, {0.2, 0.3}, {0.8, 0.3});
+    drag(pen, {0.1, 0.3}, {0.2, 0.3}); // not touched below
+    QCOMPARE(page->annotations().size(), 2);
+    const Okular::Annotation *line = page->annotations().at(0);
+    const Okular::Annotation *other = page->annotations().at(1);
+    const QList<int> otherBefore = count(other);
+    const double left = line->transformedBoundingRectangle().left;
+
+    InkEraserEngine eraser(QDomElement(), &document);
+    // nothing there: no undo step
+    drag(eraser, {0.5, 0.8}, {0.6, 0.8});
+    QCOMPARE(eraser.takeRepaints().size(), 2);
+    document.undo();
+    QCOMPARE(page->annotations().size(), 1);
+    document.redo();
+
+    drag(eraser, {0.5, 0.2}, {0.5, 0.4});
+    QCOMPARE(page->annotations().size(), 2);
+    QList<int> n = count(line);
+    QCOMPARE(n.size(), 3);
+    QVERIFY(n[0] > 0 && n[1] == 0 && n[2] > 0);
+    QVERIFY(std::abs(line->transformedBoundingRectangle().left - left) < 0.001);
+    QCOMPARE(count(other), otherBefore);
+    for (const Okular::Annotation *annotation : {line, other}) {
+        QVERIFY(!(annotation->flags() & (Okular::Annotation::BeingMoved | Okular::Annotation::BeingResized)));
+    }
+
+    // off the whole line and the rest of it: gone, and one step back
+    drag(eraser, {0.15, 0.3}, {0.85, 0.3});
+    QCOMPARE(page->annotations().size(), 1);
+    document.undo();
+    QCOMPARE(page->annotations().size(), 2);
+    document.undo();
+    bool whole = false;
+    const QList<Okular::Annotation *> annotations = page->annotations();
+    for (const Okular::Annotation *annotation : annotations) {
+        const auto paths = static_cast<const Okular::InkAnnotation *>(annotation)->transformedInkPaths();
+        whole = whole || (std::abs(annotation->transformedBoundingRectangle().right - 0.8) < 0.01 && paths.first().first().x < 0.3 && paths.first().last().x > 0.7);
+    }
+    QVERIFY(whole);
+
+    // given up half way: everything is shown again
+    eraser.event(AnnotatorEngine::Press, AnnotatorEngine::Left, modifiers, 0.5, 0.3, size.width(), size.height(), page);
+    QVERIFY(page->annotations().first()->flags() & Okular::Annotation::BeingMoved);
+    eraser.reset();
+    QVERIFY(!(page->annotations().first()->flags() & Okular::Annotation::BeingMoved));
+    document.closeDocument();
 }
 
 QTEST_MAIN(InkEngineTest)

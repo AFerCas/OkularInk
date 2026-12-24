@@ -162,6 +162,7 @@ ModifyAnnotationPropertiesCommand::ModifyAnnotationPropertiesCommand(DocumentPri
     , m_newProperties(newProperties)
 {
     setText(i18nc("Modify an annotation's internal properties (Color, line-width, etc.)", "modify annotation properties"));
+    m_quiet = annotation->uniqueName().startsWith(QLatin1String("okularink-")); // OkularInk
 }
 
 void ModifyAnnotationPropertiesCommand::undo()
@@ -173,7 +174,10 @@ void ModifyAnnotationPropertiesCommand::undo()
 
 void ModifyAnnotationPropertiesCommand::redo()
 {
-    moveViewportIfBoundingRectNotFullyVisible(m_annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+    // OkularInk
+    if (!std::exchange(m_quiet, false)) {
+        moveViewportIfBoundingRectNotFullyVisible(m_annotation->boundingRectangle(), m_docPriv, m_pageNumber);
+    }
     m_annotation->setAnnotationProperties(m_newProperties);
     m_docPriv->performModifyPageAnnotation(m_pageNumber, m_annotation, true);
 }

@@ -7,11 +7,14 @@
 
 #include <KLocalizedString>
 
+#include <QDateTime>
 #include <QPainter>
 #include <QPen>
 #include <QUuid>
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "core/annotations.h"
 #include "core/area.h"
@@ -61,6 +64,25 @@ Okular::NormalizedRect normalizedRect(const QRectF &rect, QSizeF pageSize)
                                   qBound(0.0, rect.right() / pageSize.width(), 1.0),
                                   qBound(0.0, rect.bottom() / pageSize.height(), 1.0));
 }
+
+/** From the page as displayed to the page without the user's rotation. */
+Okular::NormalizedPoint unrotated(double x, double y, Okular::Rotation rotation)
+{
+    switch (rotation) {
+    case Okular::Rotation90:
+        return Okular::NormalizedPoint(y, 1 - x);
+    case Okular::Rotation180:
+        return Okular::NormalizedPoint(1 - x, 1 - y);
+    case Okular::Rotation270:
+        return Okular::NormalizedPoint(1 - y, x);
+    case Okular::Rotation0:
+        break;
+    }
+    return Okular::NormalizedPoint(x, y);
+}
+
+/** Both together: neither the generator nor PagePainter draws the annotation, see Document::redrawAnnotations(). */
+constexpr int BeingErased = Okular::Annotation::BeingMoved | Okular::Annotation::BeingResized;
 }
 
 /** InkEngine */
@@ -184,6 +206,16 @@ bool InkEngine::keyPressed(int)
 bool InkEngine::isEraser() const
 {
     return false;
+}
+
+bool InkEngine::renderArrived(int pageNumber, quint64 serial)
+{
+    return m_flipEraser && m_flipEraser->renderArrived(pageNumber, serial);
+}
+
+QList<InkRepaint> InkEngine::takeRepaints()
+{
+    return m_flipEraser ? m_flipEraser->takeRepaints() : QList<InkRepaint>();
 }
 
 QCursor InkEngine::cursorFor(double pixelsPerPoint, qreal devicePixelRatio) const
@@ -325,32 +357,100 @@ InkEraserEngine::InkEraserEngine(const QDomElement &engineElement, Okular::Docum
 {
 }
 
-void InkEraserEngine::sweep(QPointF from, QPointF to)
+InkEraserEngine::~InkEraserEngine()
 {
-    const double radius = EraserRadiusPixels / m_xPixelsPerPoint;
-    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(m_page);
-    for (const Okular::InkAnnotation *annotation : annotations) {
-        if (m_touched.contains(annotation->uniqueName()) || !m_document->canRemovePageAnnotation(annotation)) {
-            continue;
+    showAgain();
+}
+
+bool InkEraserEngine::hidden() const
+{
+    return m_arrivedSerial > m_hiddenSerial;
+}
+
+bool InkEraserEngine::renderArrived(int pageNumber, quint64 serial)
+{
+    if (!m_active || pageNumber != m_pageNumber) {
+        return false;
+    }
+    const bool before = hidden();
+    m_arrivedSerial = qMax(m_arrivedSerial, serial);
+    return hidden() != before;
+}
+
+QList<InkRepaint> InkEraserEngine::takeRepaints()
+{
+    return std::exchange(m_repaints, {});
+}
+
+/** Gives up: nothing was changed so far. */
+void InkEraserEngine::showAgain()
+{
+    if (!m_active) {
+        return;
+    }
+    m_active = false;
+    // the page may have been replaced, or closed, in the meantime
+    const Okular::Page *page = m_document->page(m_pageNumber);
+    if (!page) {
+        return;
+    }
+    QList<Okular::Annotation *> marked;
+    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(page);
+    for (Okular::InkAnnotation *annotation : annotations) {
+        if ((annotation->flags() & BeingErased) == BeingErased) {
+            annotation->setFlags(annotation->flags() & ~BeingErased);
+            marked.append(annotation);
         }
-        const Ink::Lanes lanes = lanesOf(annotation, m_pageSize);
-        if (Ink::hit(lanes, from, to, radius)) {
-            m_touched.append(annotation->uniqueName());
-            m_dirty = m_dirty.united(Ink::boundingRect(lanes));
-        }
+    }
+    if (!marked.isEmpty()) {
+        m_document->redrawAnnotations(m_pageNumber, marked);
     }
 }
 
 void InkEraserEngine::start(QPointF pos)
 {
     clear();
+    m_pageNumber = m_page->number();
+    m_hiddenSerial = m_document->renderSerial();
+    m_arrivedSerial = 0;
+
+    QList<Okular::Annotation *> hide;
+    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(m_page);
+    for (Okular::InkAnnotation *annotation : annotations) {
+        if (!m_document->canRemovePageAnnotation(annotation) || !m_document->canModifyPageAnnotation(annotation)) {
+            continue;
+        }
+        Target target;
+        target.name = annotation->uniqueName();
+        target.brush.color = annotation->style().color();
+        target.brush.opacity = annotation->style().opacity();
+        target.lanes = target.original = lanesOf(annotation, m_pageSize);
+        target.bounds = Ink::boundingRect(target.lanes);
+        target.external = annotation->flags() & Okular::Annotation::ExternallyDrawn;
+        m_targets.append(target);
+        annotation->setFlags(annotation->flags() | BeingErased);
+        hide.append(annotation);
+    }
+    if (!hide.isEmpty()) {
+        m_active = true;
+        m_document->redrawAnnotations(m_pageNumber, hide);
+    }
     m_last = pos;
-    sweep(pos, pos);
+    move(pos);
 }
 
 void InkEraserEngine::move(QPointF pos)
 {
-    sweep(m_last, pos);
+    const double radius = EraserRadiusPixels / m_xPixelsPerPoint;
+    m_dirty = QRectF();
+    for (Target &target : m_targets) {
+        const double reach = radius + target.lanes.penWidth + 1;
+        const QRectF area = QRectF(m_last, pos).normalized().adjusted(-reach, -reach, reach, reach);
+        if (area.intersects(target.bounds) && Ink::erase(&target.lanes, m_last, pos, radius)) {
+            target.touched = true;
+            m_dirty = m_dirty.united(area);
+        }
+    }
     m_last = pos;
 }
 
@@ -367,42 +467,120 @@ QRect InkEraserEngine::dirtyRect() const
 
 void InkEraserEngine::paintPoints(QPainter &painter)
 {
-    // fade out what will be removed on release
-    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(m_page);
-    for (const Okular::InkAnnotation *annotation : annotations) {
-        if (!m_touched.contains(annotation->uniqueName())) {
+    const QRectF clip = painter.clipBoundingRect();
+    for (const Target &target : std::as_const(m_targets)) {
+        if (!target.bounds.intersects(clip)) {
             continue;
         }
-        Ink::Brush veil;
-        veil.color = Qt::white;
-        veil.opacity = 0.75;
-        Ink::Lanes lanes = lanesOf(annotation, m_pageSize);
-        lanes.penWidth += 1.0 / m_xPixelsPerPoint;
-        Ink::paint(painter, veil, lanes);
+        if (target.external && !hidden()) {
+            // for a moment the old ink is still in the page pixmap; translucent ink has to wait
+            if (!target.touched || target.brush.opacity < 0.995) {
+                continue;
+            }
+            Ink::Brush white;
+            white.color = Qt::white;
+            Ink::Lanes cover = target.original;
+            cover.penWidth += 1.0 / m_xPixelsPerPoint;
+            Ink::paint(painter, white, cover);
+        }
+        Ink::paint(painter, target.brush, target.lanes);
     }
 }
 
 QList<Okular::Annotation *> InkEraserEngine::commit()
 {
+    m_repaints.clear();
+    const Okular::Page *page = m_active ? m_document->page(m_pageNumber) : nullptr;
+    if (!page) {
+        clear();
+        return {};
+    }
+    const bool wasHidden = hidden();
+    const QList<Target> targets = std::exchange(m_targets, {});
+
     // looked up again: an undo during the drag may have removed some
-    QList<Okular::Annotation *> remove;
-    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(m_page);
+    QList<Okular::Annotation *> untouched;
+    QList<std::pair<Okular::InkAnnotation *, const Target *>> touched;
+    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(page);
     for (Okular::InkAnnotation *annotation : annotations) {
-        if (m_touched.contains(annotation->uniqueName())) {
-            remove.append(annotation);
+        const auto target = std::find_if(targets.begin(), targets.end(), [annotation](const Target &t) { return t.name == annotation->uniqueName(); });
+        if (target == targets.end()) {
+            continue;
+        }
+        annotation->setFlags(annotation->flags() & ~BeingErased);
+        if (target->touched) {
+            touched.append({annotation, &*target});
+        } else {
+            untouched.append(annotation);
         }
     }
-    const int pageNumber = m_page->number();
-    clear();
-    if (!remove.isEmpty()) {
-        m_document->removePageAnnotations(pageNumber, remove);
+
+    // renders started after the last change show everything
+    quint64 lastSerial = m_document->renderSerial();
+    if (!untouched.isEmpty()) {
+        m_document->redrawAnnotations(m_pageNumber, untouched);
     }
+    if (!touched.isEmpty()) {
+        m_document->beginUndoMacro(i18nc("rub out handwriting", "erase"));
+        for (const auto &[annotation, target] : std::as_const(touched)) {
+            lastSerial = m_document->renderSerial();
+            if (target->lanes.paths.isEmpty()) {
+                m_document->removePageAnnotation(m_pageNumber, annotation);
+                continue;
+            }
+            const Okular::Rotation rotation = page->rotation();
+            QList<QList<Okular::NormalizedPoint>> paths;
+            for (const QPolygonF &lane : target->lanes.paths) {
+                QList<Okular::NormalizedPoint> path;
+                for (const QPointF &point : lane) {
+                    path.append(unrotated(point.x() / m_pageSize.width(), point.y() / m_pageSize.height(), rotation));
+                }
+                paths.append(path);
+            }
+            const Okular::NormalizedRect rect = normalizedRect(Ink::boundingRect(target->lanes), m_pageSize);
+            const Okular::NormalizedPoint a = unrotated(rect.left, rect.top, rotation);
+            const Okular::NormalizedPoint b = unrotated(rect.right, rect.bottom, rotation);
+            m_document->prepareToModifyAnnotationProperties(annotation);
+            annotation->setInkPaths(paths);
+            annotation->setBoundingRectangle(Okular::NormalizedRect(qMin(a.x, b.x), qMin(a.y, b.y), qMax(a.x, b.x), qMax(a.y, b.y)));
+            annotation->setModificationDate(QDateTime::currentDateTime());
+            m_document->modifyPageAnnotationProperties(m_pageNumber, annotation);
+        }
+        m_document->endUndoMacro();
+    }
+
+    if (m_arrivedSerial <= lastSerial) {
+        for (const Target &target : targets) {
+            if (!target.external) {
+                continue;
+            }
+            InkRepaint repaint;
+            repaint.name = target.name;
+            repaint.brush = target.brush;
+            repaint.lanes = target.lanes;
+            repaint.renderSerial = lastSerial;
+            if (!wasHidden) {
+                repaint.hiddenSerial = m_hiddenSerial;
+                if (target.touched && target.brush.opacity >= 0.995) {
+                    repaint.cover = target.original;
+                    repaint.cover.penWidth += 1.0 / m_xPixelsPerPoint;
+                }
+            }
+            if (const Okular::Annotation *annotation = page->annotation(target.name)) {
+                repaint.boundary = annotation->boundingRectangle();
+            }
+            m_repaints.append(repaint);
+        }
+    }
+    m_active = false;
+    m_dirty = QRectF();
     return {};
 }
 
 void InkEraserEngine::clear()
 {
-    m_touched.clear();
+    showAgain();
+    m_targets.clear();
     m_dirty = QRectF();
 }
 

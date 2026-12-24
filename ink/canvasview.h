@@ -5,6 +5,7 @@
 #ifndef OKULARINK_CANVASVIEW_H
 #define OKULARINK_CANVASVIEW_H
 
+#include "canvasdocument.h"
 #include "inkbrush.h"
 
 #include <QElapsedTimer>
@@ -72,6 +73,9 @@ private:
     void strokeAppended();
     void invalidate();
     void renderCache();
+    /** Repaints an area (content coordinates) of a valid cache. */
+    void repairCache(const QRectF &area);
+    void paintContent(QPainter &painter, const QRectF &area);
     void updateCursor(bool eraserEnd = false);
     void clearSelection();
     void deleteSelection();
@@ -89,7 +93,8 @@ private:
     bool m_cacheValid = false;
 
     QList<Ink::Sample> m_live;
-    QList<int> m_erased;
+    QList<CanvasStroke> m_rubbed; ///< what is left while erasing; the document changes on release
+    bool m_rubbedAny = false;
     QList<int> m_selectedStrokes;
     QList<int> m_selectedItems;
     QPolygonF m_lasso; ///< content coordinates

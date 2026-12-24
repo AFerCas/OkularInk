@@ -590,6 +590,12 @@ public:
     void endUndoMacro();
 
     /**
+     * OkularInk: redraws the page after the flags BeingMoved and BeingResized of @p annotations were changed.
+     * With both set, an annotation is drawn by nobody but the tool that is working on it.
+     */
+    void redrawAnnotations(int page, const QList<Annotation *> &annotations);
+
+    /**
      * OkularInk: number of pixmap renders started so far. While an observer is told
      * about a new pixmap, notifiedRenderSerial() is the number of that render (else 0).
      */

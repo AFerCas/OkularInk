@@ -118,7 +118,7 @@ void CanvasView::documentChanged()
         m_action = Action::None;
     }
     m_live.clear();
-    m_erased.clear();
+    m_rubbed.clear();
     m_lasso.clear();
     clearSelection();
 }
@@ -186,6 +186,8 @@ void CanvasView::press(QPointF pos, double pressure, bool eraser, bool pan)
     } else if (eraser || m_mode == Mode::Eraser) {
         clearSelection();
         m_action = Action::Erase;
+        m_rubbed = m_document->strokes();
+        m_rubbedAny = false;
         eraseAlong(at, at);
     } else if (m_mode == Mode::Pen) {
         m_action = Action::Draw;
@@ -271,9 +273,11 @@ void CanvasView::release()
         break;
     }
     case Action::Erase: {
-        const QList<int> erased = m_erased;
-        m_erased.clear();
-        m_document->removeElements(erased, {});
+        const QList<CanvasStroke> strokes = m_rubbed;
+        m_rubbed.clear();
+        if (m_rubbedAny) {
+            m_document->replaceStrokes(strokes);
+        }
         break;
     }
     case Action::Pan:
@@ -331,12 +335,10 @@ void CanvasView::finishInteraction()
 
 void CanvasView::eraseAlong(QPointF a, QPointF b)
 {
-    const QList<int> hit = m_document->strokesHit(a, b, EraserPixels / m_scale);
-    for (const int index : hit) {
-        if (!m_erased.contains(index)) {
-            m_erased.append(index);
-            m_cacheValid = false;
-        }
+    const QRectF changed = CanvasDocument::erase(&m_rubbed, a, b, EraserPixels / m_scale);
+    if (!changed.isNull()) {
+        m_rubbedAny = true;
+        repairCache(changed);
     }
     update();
 }
@@ -358,28 +360,49 @@ void CanvasView::renderCache()
     painter.translate(m_pan);
     painter.scale(m_scale, m_scale);
     const QRectF visible(toContent(QPointF(0, 0)), toContent(QPointF(width(), height())));
+    paintContent(painter, visible);
+    m_cacheValid = true;
+}
+
+void CanvasView::repairCache(const QRectF &area)
+{
+    if (!m_cacheValid) {
+        return; // will be painted as a whole
+    }
+    QPainter painter(&m_cache);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const QRect pixels = QRectF(area.topLeft() * m_scale + m_pan, area.size() * m_scale).toAlignedRect().adjusted(-1, -1, 1, 1);
+    painter.setClipRect(pixels);
+    painter.fillRect(pixels, Qt::white);
+    painter.translate(m_pan);
+    painter.scale(m_scale, m_scale);
+    paintContent(painter, QRectF(toContent(pixels.topLeft()), QSizeF(pixels.size()) / m_scale));
+}
+
+void CanvasView::paintContent(QPainter &painter, const QRectF &area)
+{
     if (m_scale >= 0.2) { // further out the lines would only make it grey
-        m_document->paintBackground(painter, visible);
+        m_document->paintBackground(painter, area);
     }
 
     const bool moving = m_action == Action::Move;
     const QList<CanvasItem> &items = m_document->items();
     for (int i = 0; i < items.size(); ++i) {
         const bool lifted = (moving || m_action == Action::Resize) && m_selectedItems.contains(i);
-        if (!lifted && items.at(i).rect.intersects(visible)) {
-            m_document->paintItem(painter, items.at(i), items.at(i).rect, m_scale * dpr);
+        if (!lifted && items.at(i).rect.intersects(area)) {
+            m_document->paintItem(painter, items.at(i), items.at(i).rect, m_scale * devicePixelRatioF());
         }
     }
-    const QList<CanvasStroke> &strokes = m_document->strokes();
+    const QList<CanvasStroke> &strokes = m_action == Action::Erase ? m_rubbed : m_document->strokes();
     for (int i = 0; i < strokes.size(); ++i) {
-        if (m_erased.contains(i) || (moving && m_selectedStrokes.contains(i)) || !strokes.at(i).bounds.intersects(visible)) {
+        if ((moving && m_selectedStrokes.contains(i)) || !strokes.at(i).bounds.intersects(area)) {
             continue;
         }
         painter.save();
         Ink::paint(painter, strokes.at(i).brush, strokes.at(i).lanes);
         painter.restore();
     }
-    m_cacheValid = true;
 }
 
 void CanvasView::paintEvent(QPaintEvent *)

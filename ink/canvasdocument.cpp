@@ -479,17 +479,46 @@ void CanvasDocument::setBackground(const QString &background)
         });
 }
 
-QList<int> CanvasDocument::strokesHit(QPointF a, QPointF b, double radius) const
+QRectF CanvasDocument::erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius)
 {
     const QRectF reach = QRectF(a, b).normalized().adjusted(-radius - 1, -radius - 1, radius + 1, radius + 1);
-    QList<int> result;
-    for (int i = 0; i < m_strokes.size(); ++i) {
-        const CanvasStroke &stroke = m_strokes.at(i);
-        if (stroke.bounds.intersects(reach) && Ink::hit(stroke.lanes, a, b, radius)) {
-            result.append(i);
+    QRectF changed;
+    QList<CanvasStroke> result;
+    for (const CanvasStroke &stroke : std::as_const(*strokes)) {
+        QList<QList<Ink::Sample>> pieces;
+        if (!stroke.bounds.intersects(reach) || !Ink::erase(stroke.brush, stroke.samples, a, b, radius, &pieces)) {
+            result.append(stroke);
+            continue;
+        }
+        changed = changed.united(stroke.bounds);
+        for (qsizetype i = 0; i < pieces.size(); ++i) {
+            CanvasStroke piece = stroke;
+            if (i > 0) {
+                piece.id = newId();
+            }
+            piece.samples = pieces.at(i);
+            updateLanes(piece);
+            changed = changed.united(piece.bounds);
+            result.append(piece);
         }
     }
-    return result;
+    if (!changed.isNull()) {
+        *strokes = result;
+    }
+    return changed;
+}
+
+void CanvasDocument::replaceStrokes(const QList<CanvasStroke> &strokes)
+{
+    push(
+        [this, strokes]() {
+            m_strokes = strokes;
+            Q_EMIT changed();
+        },
+        [this, before = m_strokes]() {
+            m_strokes = before;
+            Q_EMIT changed();
+        });
 }
 
 QRectF CanvasDocument::contentRect() const

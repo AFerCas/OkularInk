@@ -60,8 +60,13 @@ QRectF boundingRect(const Lanes &lanes);
 /** Paints exactly what the PDF will show. The painter must already be scaled to points. */
 void paint(QPainter &painter, const Brush &brush, const Lanes &lanes);
 
-/** True if the lanes come within @p radius points of the segment a-b. */
-bool hit(const Lanes &lanes, QPointF a, QPointF b, double radius);
+/**
+ * Rubs out what a round eraser covers on its way from a to b. Returns false, and changes nothing, if it covers nothing.
+ * Lanes keep their exact shape. Nothing is left of them if @p paths ends up empty.
+ */
+bool erase(Lanes *lanes, QPointF a, QPointF b, double radius);
+/** The same for the samples of a stroke, which may fall into several @p pieces (or none). */
+bool erase(const Brush &brush, const QList<Sample> &samples, QPointF a, QPointF b, double radius, QList<QList<Sample>> *pieces);
 
 /** Small round nib in the brush colour and true size at @p pixelsPerPoint, readable on light and dark pages. */
 QCursor nibCursor(const Brush &brush, double pixelsPerPoint, qreal devicePixelRatio);

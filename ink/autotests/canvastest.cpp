@@ -158,13 +158,28 @@ void CanvasTest::eraser()
     document.addStroke(brush, line(50));
     document.addStroke(brush, line(90));
 
-    const QList<int> hit = document.strokesHit(QPointF(60, 0), QPointF(60, 60), 3);
-    QCOMPARE(hit, QList<int>({0, 1}));
-    document.removeElements(hit, {});
-    QCOMPARE(document.strokes().size(), 1);
-    document.undoStack()->undo(); // one step brings both back
+    // across the middle of the first two lines, in two moves
+    QList<CanvasStroke> strokes = document.strokes();
+    const QString id = strokes.at(0).id;
+    QVERIFY(CanvasDocument::erase(&strokes, QPointF(60, 0), QPointF(60, 30), 3).contains(QPointF(60, 10)));
+    QVERIFY(!CanvasDocument::erase(&strokes, QPointF(60, 30), QPointF(60, 60), 3).isNull());
+    QVERIFY(CanvasDocument::erase(&strokes, QPointF(200, 0), QPointF(200, 60), 3).isNull());
+    QCOMPARE(document.strokes().size(), 3); // so far only the copy
+    document.replaceStrokes(strokes);
+
+    QCOMPARE(document.strokes().size(), 5);
+    QCOMPARE(document.strokes().at(0).id, id);
+    QVERIFY(document.strokes().at(1).id != id);
+    QCOMPARE(document.strokes().at(0).samples.first().pos, QPointF(10, 10));
+    QVERIFY(document.strokes().at(0).bounds.right() <= 57.1);
+    QVERIFY(document.strokes().at(1).bounds.left() >= 62.9);
+    QCOMPARE(document.strokes().at(4).samples.size(), 2); // the third line is untouched
+
+    document.undoStack()->undo(); // one step brings everything back
     QCOMPARE(document.strokes().size(), 3);
-    QCOMPARE(document.strokes().at(1).samples.at(0).pos, QPointF(10, 50));
+    QCOMPARE(document.strokes().at(1).samples.at(1).pos, QPointF(110, 50));
+    document.undoStack()->redo();
+    QCOMPARE(document.strokes().size(), 5);
 }
 
 QTEST_MAIN(CanvasTest)

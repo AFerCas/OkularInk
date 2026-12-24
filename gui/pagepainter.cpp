@@ -178,6 +178,12 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
                     continue;
                 }
 
+                // OkularInk: an eraser is at work and draws what is left
+                constexpr int erasing = Okular::Annotation::BeingMoved | Okular::Annotation::BeingResized;
+                if ((annFlags & erasing) == erasing) {
+                    continue;
+                }
+
                 if (annFlags & Okular::Annotation::ExternallyDrawn) {
                     // ExternallyDrawn annots are never rendered by PagePainter.
                     // Just paint the boundingRect if the annot is moved or resized.

@@ -98,8 +98,10 @@ public:
     void setItemRect(int index, const QRectF &rect);
     void setBackground(const QString &background);
 
-    /** Indices of strokes within @p radius of the segment a-b. */
-    QList<int> strokesHit(QPointF a, QPointF b, double radius) const;
+    /** Rubs out what a round eraser covers on its way from a to b. Returns the area that changed, null if none. */
+    static QRectF erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius);
+    /** One undo step. */
+    void replaceStrokes(const QList<CanvasStroke> &strokes);
 
     QRectF contentRect() const;
     /** Size in points of the exported page. */

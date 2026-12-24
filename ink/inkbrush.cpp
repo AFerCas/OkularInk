@@ -506,17 +506,115 @@ double cross(QPointF u, QPointF v)
     return u.x() * v.y() - u.y() * v.x();
 }
 
-double segmentDistance(QPointF a, QPointF b, QPointF c, QPointF d)
+/**
+ * The part of the segment c-d within @p r of the segment a-b, as positions from 0 (c) to 1 (d).
+ * That region is convex, so it is always one part.
+ */
+bool coveredPart(QPointF c, QPointF d, QPointF a, QPointF b, double r, double *begin, double *end)
 {
-    const double d1 = cross(b - a, c - a);
-    const double d2 = cross(b - a, d - a);
-    const double d3 = cross(d - c, a - c);
-    const double d4 = cross(d - c, b - c);
-    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
-        return 0.0;
+    const QPointF v = d - c;
+    double low = 2;
+    double high = -1;
+    const auto disc = [&](QPointF centre) {
+        const QPointF w = c - centre;
+        const double vv = QPointF::dotProduct(v, v);
+        const double wv = QPointF::dotProduct(w, v);
+        const double rest = QPointF::dotProduct(w, w) - r * r;
+        if (vv <= 0) {
+            if (rest <= 0) {
+                low = 0;
+                high = 1;
+            }
+            return;
+        }
+        const double discriminant = wv * wv - vv * rest;
+        if (discriminant > 0) {
+            const double root = std::sqrt(discriminant);
+            low = std::min(low, (-wv - root) / vv);
+            high = std::max(high, (-wv + root) / vv);
+        }
+    };
+    disc(a);
+    disc(b);
+
+    // the rectangle between the two discs
+    const double length = distance(a, b);
+    if (length > 0) {
+        const QPointF u = (b - a) / length;
+        double from = 0;
+        double to = 1;
+        const auto clip = [&](double start, double step, double min, double max) {
+            if (step == 0) {
+                if (start < min || start > max) {
+                    from = 2;
+                }
+                return;
+            }
+            const auto [first, last] = std::minmax({(min - start) / step, (max - start) / step});
+            from = std::max(from, first);
+            to = std::min(to, last);
+        };
+        clip(QPointF::dotProduct(c - a, u), QPointF::dotProduct(v, u), 0, length);
+        clip(cross(u, c - a), cross(u, v), -r, r);
+        if (from <= to) {
+            low = std::min(low, from);
+            high = std::max(high, to);
+        }
     }
-    // touching and collinear cases are covered by the end point distances
-    return std::min({distanceToSegment(a, c, d), distanceToSegment(b, c, d), distanceToSegment(c, a, b), distanceToSegment(d, a, b)});
+
+    *begin = std::max(low, 0.0);
+    *end = std::min(high, 1.0);
+    return *begin < *end;
+}
+
+/** Cuts a polyline. Pieces shorter than @p shortest are crumbs and dropped. */
+template<typename Line, typename Position, typename Mix>
+bool cut(const Line &line, QPointF a, QPointF b, double r, double shortest, QList<Line> *pieces, Position position, Mix mix)
+{
+    if (line.size() == 1) {
+        return distanceToSegment(position(line.first()), a, b) <= r;
+    }
+    bool any = false;
+    Line current;
+    const auto close = [&]() {
+        double length = 0;
+        for (qsizetype i = 1; i < current.size(); ++i) {
+            length += distance(position(current[i - 1]), position(current[i]));
+        }
+        if (length >= shortest) {
+            pieces->append(current);
+        }
+        current.clear();
+    };
+    for (qsizetype i = 1; i < line.size(); ++i) {
+        const auto &c = line[i - 1];
+        const auto &d = line[i];
+        double begin = 0;
+        double end = 0;
+        if (!coveredPart(position(c), position(d), a, b, r, &begin, &end)) {
+            if (current.isEmpty()) {
+                current.append(c);
+            }
+            current.append(d);
+            continue;
+        }
+        any = true;
+        if (begin > 0) {
+            if (current.isEmpty()) {
+                current.append(c);
+            }
+            current.append(mix(c, d, begin));
+        }
+        close();
+        if (end < 1) {
+            current.append(mix(c, d, end));
+            current.append(d);
+        }
+    }
+    if (any) {
+        close();
+    }
+    return any;
 }
 
 /** A transparent square of @p side logical pixels for a cursor. */
@@ -729,26 +827,38 @@ void paint(QPainter &painter, const Brush &brush, const Lanes &lanes)
     painter.restore();
 }
 
-bool hit(const Lanes &lanes, QPointF a, QPointF b, double radius)
+bool erase(Lanes *lanes, QPointF a, QPointF b, double radius)
 {
-    const double reach = radius + lanes.penWidth / 2;
-    const double left = std::min(a.x(), b.x()) - reach;
-    const double right = std::max(a.x(), b.x()) + reach;
-    const double top = std::min(a.y(), b.y()) - reach;
-    const double bottom = std::max(a.y(), b.y()) + reach;
-    for (const QPolygonF &path : lanes.paths) {
-        for (qsizetype i = 1; i < path.size(); ++i) {
-            const QPointF c = path[i - 1];
-            const QPointF d = path[i];
-            if (std::max(c.x(), d.x()) < left || std::min(c.x(), d.x()) > right || std::max(c.y(), d.y()) < top || std::min(c.y(), d.y()) > bottom) {
-                continue;
-            }
-            if (segmentDistance(a, b, c, d) <= reach) {
-                return true;
-            }
+    // a wide highlighter lane is gone as soon as the eraser is on it, not only on its centre line
+    const double r = std::max(radius, lanes->penWidth / 2);
+    const QRectF reach = QRectF(a, b).normalized().adjusted(-r, -r, r, r);
+    QList<QPolygonF> left;
+    bool any = false;
+    for (const QPolygonF &path : std::as_const(lanes->paths)) {
+        const QRectF box = path.boundingRect();
+        const bool near = box.left() <= reach.right() && box.right() >= reach.left() && box.top() <= reach.bottom() && box.bottom() >= reach.top();
+        const auto position = [](QPointF p) { return p; };
+        const auto mix = [](QPointF p, QPointF q, double t) { return p + (q - p) * t; };
+        if (near && cut(path, a, b, r, 0.2, &left, position, mix)) {
+            any = true;
+        } else {
+            left.append(path);
         }
     }
-    return false;
+    if (any) {
+        lanes->paths = left;
+    }
+    return any;
+}
+
+bool erase(const Brush &brush, const QList<Sample> &samples, QPointF a, QPointF b, double radius, QList<QList<Sample>> *pieces)
+{
+    // the lanes made from a piece end round, half a width beyond its last sample; a highlighter ends flat
+    const double r = brush.tool == Tool::Highlighter ? std::max(radius, brush.size / 2) : radius + brush.size / 2;
+    const auto position = [](const Sample &s) { return s.pos; };
+    const auto mix = [](const Sample &s, const Sample &e, double t) { return Sample {s.pos + (e.pos - s.pos) * t, s.pressure + (e.pressure - s.pressure) * t}; };
+    pieces->clear();
+    return cut(samples, a, b, r, 0.5, pieces, position, mix);
 }
 
 QCursor nibCursor(const Brush &brush, double pixelsPerPoint, qreal devicePixelRatio)

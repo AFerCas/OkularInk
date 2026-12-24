@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "annotationtools.h"
+#include "core/area.h"
 #include "inkbrush.h"
 
 namespace Okular
@@ -21,6 +22,17 @@ class Annotation;
 class Document;
 class InkAnnotation;
 }
+
+/** Ink that has to be painted over the page until a render shows its final state. */
+struct InkRepaint {
+    QString name; ///< of the annotation
+    Ink::Brush brush;
+    Ink::Lanes lanes; ///< empty if the annotation is gone
+    quint64 renderSerial = 0; ///< renders started after this one show the final state
+    Okular::NormalizedRect boundary; ///< to notice that it was moved
+    Ink::Lanes cover; ///< old ink that is still in the page pixmap, painted white
+    quint64 hiddenSerial = 0; ///< the page pixmap contains the old ink until a render after this one; 0: it does not
+};
 
 /**
  * @short Common part of the ink tools: pen state, the eraser end of the pen, cursor.
@@ -51,6 +63,10 @@ public:
     virtual bool hasSelection() const;
     /** Returns true if the key was used. */
     virtual bool keyPressed(int key);
+    /** A new pixmap of the page is on screen. Returns true if the page has to be repainted. */
+    virtual bool renderArrived(int pageNumber, quint64 serial);
+    /** After end(): what is not yet in the page pixmap. */
+    virtual QList<InkRepaint> takeRepaints();
     /** Cursor for a page shown at @p pixelsPerPoint. */
     QCursor cursorFor(double pixelsPerPoint, qreal devicePixelRatio) const;
 
@@ -117,11 +133,20 @@ private:
     mutable qreal m_cursorDpr = -1;
 };
 
-/** @short Removes every ink annotation the drag touches, as one undo step. */
+/**
+ * @short Rubs out the ink under its tip, one undo step per drag.
+ *
+ * During a drag the ink of the page is hidden in the page pixmap and painted here, so that
+ * the result is visible at once and whatever is below the ink stays as it is.
+ */
 class InkEraserEngine : public InkEngine
 {
 public:
     InkEraserEngine(const QDomElement &engineElement, Okular::Document *document);
+    ~InkEraserEngine() override;
+
+    bool renderArrived(int pageNumber, quint64 serial) override;
+    QList<InkRepaint> takeRepaints() override;
 
 protected:
     void start(QPointF pos) override;
@@ -135,11 +160,27 @@ protected:
     bool isEraser() const override;
 
 private:
-    void sweep(QPointF from, QPointF to);
+    struct Target {
+        QString name;
+        Ink::Brush brush;
+        Ink::Lanes lanes; ///< what is left
+        Ink::Lanes original;
+        QRectF bounds;
+        bool external; ///< is part of the page pixmap
+        bool touched = false;
+    };
+    /** False as long as the page pixmap still shows the ink. */
+    bool hidden() const;
+    void showAgain();
 
     QPointF m_last;
-    QStringList m_touched; ///< unique names
-    QRectF m_dirty;
+    QRectF m_dirty; ///< changed by the last event
+    QList<Target> m_targets;
+    bool m_active = false; ///< annotations of the page are marked as being erased
+    int m_pageNumber = -1;
+    quint64 m_hiddenSerial = 0; ///< renders after this one do not show the ink
+    quint64 m_arrivedSerial = 0;
+    QList<InkRepaint> m_repaints;
 };
 
 /** @short Encircles ink annotations, then moves or deletes them. */

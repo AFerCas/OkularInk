@@ -1077,8 +1077,14 @@ void PageViewAnnotator::pageChanged(int pageNumber, int changedFlags)
     for (auto it = m_pendingStrokes.begin(); it != m_pendingStrokes.end();) {
         bool drop = false;
         if (it->item->pageNumber() == pageNumber) {
-            const Okular::Annotation *annotation = m_document->page(pageNumber)->annotation(it->name);
-            drop = !annotation || renderSerial > it->renderSerial || (!it->boundary.isNull() && !(annotation->boundingRectangle() == it->boundary));
+            InkRepaint &ink = it->ink;
+            const Okular::Annotation *annotation = m_document->page(pageNumber)->annotation(ink.name);
+            const bool gone = ink.lanes.paths.isEmpty();
+            drop = renderSerial > ink.renderSerial || gone == bool(annotation) || (annotation && !ink.boundary.isNull() && !(annotation->boundingRectangle() == ink.boundary));
+            if (ink.hiddenSerial && renderSerial > ink.hiddenSerial) {
+                ink.hiddenSerial = 0;
+                updateContentRect(it->item->uncroppedGeometry());
+            }
         }
         if (drop) {
             updateContentRect(it->item->uncroppedGeometry());
@@ -1086,6 +1092,10 @@ void PageViewAnnotator::pageChanged(int pageNumber, int changedFlags)
         } else {
             ++it;
         }
+    }
+
+    if (InkEngine *ink = inkEngine(); ink && renderSerial && ink->renderArrived(pageNumber, renderSerial) && m_lockedItem) {
+        updateContentRect(m_lockedItem->uncroppedGeometry());
     }
 
     // a selection may have been moved or removed by undo
@@ -1098,15 +1108,24 @@ void PageViewAnnotator::paintPendingStrokes(QPainter *painter, const QRect paint
 {
     for (const PendingStroke &stroke : m_pendingStrokes) {
         const PageViewItem *item = stroke.item;
-        if (!item->isVisible() || !item->croppedGeometry().intersects(paintRect) || !m_document->page(item->pageNumber())->annotation(stroke.name)) {
+        const InkRepaint &ink = stroke.ink;
+        if (!item->isVisible() || !item->croppedGeometry().intersects(paintRect) || ink.lanes.paths.isEmpty() == bool(m_document->page(item->pageNumber())->annotation(ink.name))) {
             continue;
+        }
+        if (ink.hiddenSerial && ink.cover.paths.isEmpty()) {
+            continue; // still in the page pixmap
         }
         const QSizeF size = item->page()->sizeInPoints();
         painter->save();
         painter->setClipRect(paintRect.intersected(item->croppedGeometry()), Qt::IntersectClip);
         painter->translate(item->uncroppedGeometry().topLeft());
         painter->scale(item->uncroppedWidth() / size.width(), item->uncroppedHeight() / size.height());
-        Ink::paint(*painter, stroke.brush, stroke.lanes);
+        if (ink.hiddenSerial) {
+            Ink::Brush white;
+            white.color = Qt::white;
+            Ink::paint(*painter, white, ink.cover);
+        }
+        Ink::paint(*painter, ink.brush, ink.lanes);
         painter->restore();
     }
 }
@@ -1194,6 +1213,13 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
         // OkularInk: end() may change the document, which must not invalidate the item used below
         const int pageNumber = m_lockedItem->pageNumber();
         const QList<Okular::Annotation *> annotations = m_engine->end();
+        // OkularInk: an eraser changed the page itself
+        if (ink && m_lockedItem) {
+            const QList<InkRepaint> repaints = ink->takeRepaints();
+            for (const InkRepaint &repaint : repaints) {
+                m_pendingStrokes.append({m_lockedItem, repaint});
+            }
+        }
         // attach the newly filled annotations to the page
         for (Okular::Annotation *annotation : annotations) {
             if (!annotation) {
@@ -1208,7 +1234,12 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
             const InkPenEngine *pen = dynamic_cast<InkPenEngine *>(m_engine);
             const QString name = annotation->uniqueName();
             if (pen) {
-                m_pendingStrokes.append({m_lockedItem, name, pen->brush(), pen->finishedLanes(), m_document->renderSerial(), Okular::NormalizedRect()});
+                InkRepaint repaint;
+                repaint.name = name;
+                repaint.brush = pen->brush();
+                repaint.lanes = pen->finishedLanes();
+                repaint.renderSerial = m_document->renderSerial();
+                m_pendingStrokes.append({m_lockedItem, repaint});
             }
 
             m_document->addPageAnnotation(pageNumber, annotation);
@@ -1216,11 +1247,11 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
             // OkularInk
             if (pen) {
                 for (int i = m_pendingStrokes.size() - 1; i >= 0; --i) {
-                    if (m_pendingStrokes[i].name != name) {
+                    if (m_pendingStrokes[i].ink.name != name) {
                         continue;
                     }
                     if (annotation->flags() & Okular::Annotation::ExternallyDrawn) {
-                        m_pendingStrokes[i].boundary = annotation->boundingRectangle();
+                        m_pendingStrokes[i].ink.boundary = annotation->boundingRectangle();
                     } else {
                         // PagePainter draws it right away
                         m_pendingStrokes.removeAt(i);
