@@ -11,6 +11,7 @@ Every file is checked against the SHA-256 in the repository index.
 import concurrent.futures
 import hashlib
 import io
+import os
 import pathlib
 import re
 import subprocess
@@ -63,6 +64,17 @@ def fetch(folder, fields):
     return path
 
 
+def link_both_spellings(include):
+    """Sources write these folders both ways, for example KIO/Job and kio/job.h, which only Windows accepts."""
+    spellings = {name.lower(): (name, name.lower()) for name in ("KIO", "KParts", "ThreadWeaver", "KExiv2")}
+    for parent, folders, _ in os.walk(include):
+        for folder in folders:
+            for name in spellings.get(folder.lower(), ()):
+                link = pathlib.Path(parent, name)
+                if not link.exists():
+                    link.symlink_to(folder)
+
+
 def main():
     folder = pathlib.Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=True)
@@ -93,10 +105,7 @@ def main():
     # .PKGINFO and the like and pacman's hooks in usr stay out; some packages only have dependencies and hold no ucrt64 folder
     for path in paths:
         subprocess.run(["tar", "--zstd", "--no-same-owner", "--no-overwrite-dir", "--anchored", "--exclude=.[A-Z]*", "--exclude=usr", "-xf", path, "-C", "/"], check=True)
-    # its CMake files and our sources write it in lower case, which only Windows accepts
-    link = pathlib.Path("/ucrt64/include/KExiv2Qt6/kexiv2")
-    if not link.exists():
-        link.symlink_to("KExiv2")
+    link_both_spellings(pathlib.Path("/ucrt64/include"))
     print("unpacked to /ucrt64")
 
 
