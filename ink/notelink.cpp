@@ -88,7 +88,6 @@ QString create(const QString &documentPath, QString *error)
         QJsonObject root;
         root.insert(QStringLiteral("version"), 1);
         root.insert(QStringLiteral("title"), title);
-        root.insert(QStringLiteral("background"), QStringLiteral("plain"));
         root.insert(QStringLiteral("strokes"), QJsonArray());
         root.insert(QStringLiteral("items"), QJsonArray());
         const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Compact);

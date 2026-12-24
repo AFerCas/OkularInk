@@ -28,10 +28,11 @@ struct CanvasStroke {
     QList<Ink::Sample> samples;
     Ink::Lanes lanes;
     QRectF bounds;
+    QJsonObject extra; ///< keys this version does not know, written back unchanged
 };
 
 struct CanvasItem {
-    enum class Type { Image, Pdf, Unknown };
+    enum class Type { Image, Pdf, Text, Unknown };
     QString id;
     Type type = Type::Unknown;
     QRectF rect;
@@ -39,7 +40,10 @@ struct CanvasItem {
     int page = 0; ///< PDF items, 0-based
     QString data; ///< image items: data URL as stored
     QImage image; ///< image items: decoded
-    QJsonObject raw; ///< unknown items are written back unchanged
+    QString text; ///< text items
+    double fontSize = 14; ///< text items, points
+    QColor color; ///< text items
+    QJsonObject raw; ///< as read; unknown items and keys are written back unchanged
 };
 
 /** Model of one *.okink.json note. All coordinates are in points, y down. Every change goes through the undo stack. */
@@ -78,7 +82,10 @@ public:
     {
         return m_blackPaper ? Qt::black : Qt::white;
     }
-    /** The brush as it looks on this paper: dark ink turns light on black, the stored colour stays. */
+    /** What a new note, or an empty one that says nothing about its paper, looks like. */
+    void setDefaultPaper(const QString &background, bool black);
+    /** The colour as it looks on this paper: dark ink turns light on black, the stored colour stays. */
+    QColor onPaper(const QColor &color) const;
     Ink::Brush onPaper(Ink::Brush brush) const;
     QString title() const
     {
@@ -100,17 +107,42 @@ public:
     SaveResult save(const QString &path, bool overwrite, QString *error);
 
     void addStroke(const Ink::Brush &brush, const QList<Ink::Sample> &samples);
+    /** Replaces the last stroke by its clean shape; undo brings the hand-drawn one back. */
+    void shapeLastStroke(const QList<QList<Ink::Sample>> &shape);
     void addImage(const QImage &image, const QRectF &rect);
     void addPdfPage(const QString &path, int page, const QRectF &rect);
     /** Indices must be valid and unique. One undo step. */
     void removeElements(QList<int> strokes, QList<int> items);
     void moveElements(const QList<int> &strokes, const QList<int> &items, QPointF delta);
-    void setItemRect(int index, const QRectF &rect);
+    /** Pen width and font size grow with the rest. */
+    void scaleElements(const QList<int> &strokes, const QList<int> &items, QPointF origin, double factor);
+    /** Ink and text; pictures are left alone. */
+    void recolorElements(const QList<int> &strokes, const QList<int> &items, const QColor &color);
+    /** Pen width of ink, font size of text. */
+    void thickenElements(const QList<int> &strokes, const QList<int> &items, double factor);
+
+    /** The clipboard form, readable by any note. */
+    QByteArray copyElements(QList<int> strokes, QList<int> items) const;
+    /** Appends the copies, centred on @p centre, with new ids. False if @p data is no such copy. */
+    bool pasteElements(const QByteArray &data, QPointF centre, QList<int> *strokes, QList<int> *items);
+    static QRectF copiedRect(const QByteArray &data);
+
+    void addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect);
+    void setText(int index, const QString &text, double fontSize, const QColor &color);
+    void setTextWidth(int index, double width);
+    static double textHeight(const QString &text, double fontSize, double width);
+
+    /** Moves everything whose middle is below @p y. */
+    void elementsBelow(double y, QList<int> *strokes, QList<int> *items) const;
+
+    /** The stroke or, below the ink, the item at a point. False if there is none. */
+    bool elementAt(QPointF pos, double tolerance, int *stroke, int *item) const;
+    QRectF boundsOf(const QList<int> &strokes, const QList<int> &items) const;
     void setBackground(const QString &background);
     void setBlackPaper(bool black);
 
     /** Rubs out what a round eraser covers on its way from a to b. Returns the area that changed, null if none. */
-    static QRectF erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius);
+    static QRectF erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius, bool wholeStrokes = false);
     /** One undo step. */
     void replaceStrokes(const QList<CanvasStroke> &strokes);
 
@@ -135,16 +167,22 @@ Q_SIGNALS:
 
 private:
     void push(const std::function<void()> &redo, const std::function<void()> &undo);
+    void replaceElements(const QList<int> &strokes, const QList<CanvasStroke> &newStrokes, const QList<int> &items, const QList<CanvasItem> &newItems);
+    void appendItem(const CanvasItem &item);
     QRectF exportRect() const;
     QImage pdfImage(const CanvasItem &item, double pixelsPerPoint) const;
     QString resolvedPath(const QString &path) const;
     QByteArray toJson() const;
+    QJsonObject itemToJson(const CanvasItem &item) const;
 
     QList<CanvasStroke> m_strokes;
     QList<CanvasItem> m_items;
     QString m_title;
     QString m_background;
     bool m_blackPaper = false;
+    QString m_defaultBackground;
+    bool m_defaultBlack = false;
+    QJsonObject m_extra; ///< keys of the file this version does not know
     QString m_path; ///< absolute path of the file last loaded or saved
     QByteArray m_diskHash; ///< its content at that moment
     QUndoStack *m_undo;

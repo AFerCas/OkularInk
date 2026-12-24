@@ -18,6 +18,8 @@
 #include <QPainter>
 #include <QPdfWriter>
 #include <QSaveFile>
+#include <QTextLayout>
+#include <QTextOption>
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QUuid>
@@ -75,6 +77,51 @@ void updateLanes(CanvasStroke &stroke)
     stroke.bounds = Ink::boundingRect(stroke.lanes);
 }
 
+constexpr int LayoutPixels = 100; // text is laid out at this size and scaled, so it wraps alike at every zoom and in the PDF
+
+/** Lays out text in a box of @p width points and returns its height. Paints it if there is a painter. */
+double layoutText(const QString &text, double fontSize, double width, QPainter *painter, QPointF topLeft)
+{
+    QFont font;
+    font.setPixelSize(LayoutPixels);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    QString content = text;
+    content.replace(QLatin1Char('\n'), QChar(QChar::LineSeparator));
+    QTextLayout layout(content, font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    const double scale = fontSize / LayoutPixels;
+    double height = 0;
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        line.setLineWidth(width / scale);
+        line.setPosition(QPointF(0, height));
+        height += line.height();
+    }
+    layout.endLayout();
+    if (painter) {
+        painter->save();
+        painter->translate(topLeft);
+        painter->scale(scale, scale);
+        layout.draw(painter, QPointF(0, 0));
+        painter->restore();
+    }
+    return height * scale;
+}
+
+/** Shifts without computing the lanes again: fast, and the grain of a pencil stays as it is. */
+void translate(CanvasStroke &stroke, QPointF delta)
+{
+    for (Ink::Sample &sample : stroke.samples) {
+        sample.pos += delta;
+    }
+    for (QPolygonF &path : stroke.lanes.paths) {
+        path.translate(delta);
+    }
+    stroke.bounds.translate(delta);
+}
+
 CanvasStroke readStroke(const QJsonObject &object)
 {
     CanvasStroke stroke;
@@ -96,6 +143,11 @@ CanvasStroke readStroke(const QJsonObject &object)
         if (point.size() >= 2) {
             stroke.samples.append(Ink::Sample {QPointF(point.at(0).toDouble(), point.at(1).toDouble()), point.at(2).toDouble(0.5)});
         }
+    }
+    stroke.extra = object;
+    // "polys" are outlines the companion app computed from the points
+    for (const char *key : {"id", "tool", "color", "opacity", "size", "points", "polys"}) {
+        stroke.extra.remove(QLatin1String(key));
     }
     return stroke;
 }
@@ -122,6 +174,16 @@ CanvasItem readItem(const QJsonObject &object)
         item.data = object.value(QLatin1String("data")).toString();
         const qsizetype comma = item.data.indexOf(QLatin1Char(','));
         item.image.loadFromData(QByteArray::fromBase64(item.data.mid(comma + 1).toLatin1()));
+    } else if (type == QLatin1String("text")) {
+        item.type = CanvasItem::Type::Text;
+        item.text = object.value(QLatin1String("text")).toString();
+        item.fontSize = std::clamp(object.value(QLatin1String("size")).toDouble(14), 1.0, 1000.0);
+        item.color = QColor::fromString(object.value(QLatin1String("color")).toString());
+        if (!item.color.isValid()) {
+            item.color = QColor(0x11, 0x11, 0x11);
+        }
+        item.rect.setWidth(std::max(item.rect.width(), item.fontSize));
+        item.rect.setHeight(CanvasDocument::textHeight(item.text, item.fontSize, item.rect.width()));
     }
     return item;
 }
@@ -130,6 +192,7 @@ CanvasItem readItem(const QJsonObject &object)
 CanvasDocument::CanvasDocument(QObject *parent)
     : QObject(parent)
     , m_background(QStringLiteral("plain"))
+    , m_defaultBackground(m_background)
     , m_undo(new QUndoStack(this))
     , m_pdfCache(200 * 1024)
 {
@@ -145,13 +208,25 @@ void CanvasDocument::clear()
     m_strokes.clear();
     m_items.clear();
     m_title.clear();
-    m_background = QStringLiteral("plain");
-    m_blackPaper = false;
+    m_background = m_defaultBackground;
+    m_blackPaper = m_defaultBlack;
+    m_extra = QJsonObject();
     m_path.clear();
     m_diskHash.clear();
     m_pdfCache.clear();
     m_undo->clear();
     Q_EMIT changed();
+}
+
+void CanvasDocument::setDefaultPaper(const QString &background, bool black)
+{
+    m_defaultBackground = background;
+    m_defaultBlack = black;
+    if (m_path.isEmpty() && isEmpty() && m_undo->count() == 0) {
+        m_background = background;
+        m_blackPaper = black;
+        Q_EMIT changed();
+    }
 }
 
 bool CanvasDocument::load(const QString &path, QString *error)
@@ -201,8 +276,17 @@ bool CanvasDocument::load(const QString &path, QString *error)
     m_strokes = strokes;
     m_items = items;
     m_title = root.value(QLatin1String("title")).toString();
-    m_background = root.value(QLatin1String("background")).toString(QStringLiteral("plain"));
-    m_blackPaper = root.value(QLatin1String("paper")).toString() == QLatin1String("black");
+    if (strokes.isEmpty() && items.isEmpty() && !root.contains(QLatin1String("background"))) {
+        m_background = m_defaultBackground; // a new note from a document
+        m_blackPaper = m_defaultBlack;
+    } else {
+        m_background = root.value(QLatin1String("background")).toString(QStringLiteral("plain"));
+        m_blackPaper = root.value(QLatin1String("paper")).toString() == QLatin1String("black");
+    }
+    m_extra = root;
+    for (const char *key : {"version", "title", "background", "paper", "strokes", "items"}) {
+        m_extra.remove(QLatin1String(key));
+    }
     m_path = QFileInfo(path).absoluteFilePath();
     m_diskHash = hashOf(data);
     m_pdfCache.clear();
@@ -219,7 +303,7 @@ QByteArray CanvasDocument::toJson() const
         for (const Ink::Sample &sample : stroke.samples) {
             points.append(QJsonArray {rounded(sample.pos.x()), rounded(sample.pos.y()), rounded(sample.pressure)});
         }
-        QJsonObject object;
+        QJsonObject object = stroke.extra;
         object.insert(QStringLiteral("id"), stroke.id);
         object.insert(QStringLiteral("tool"), stroke.toolName);
         object.insert(QStringLiteral("color"), stroke.brush.color.name());
@@ -231,27 +315,10 @@ QByteArray CanvasDocument::toJson() const
 
     QJsonArray items;
     for (const CanvasItem &item : m_items) {
-        QJsonObject object = item.raw;
-        if (item.type != CanvasItem::Type::Unknown) {
-            object = QJsonObject();
-            object.insert(QStringLiteral("id"), item.id);
-            if (item.type == CanvasItem::Type::Pdf) {
-                object.insert(QStringLiteral("type"), QStringLiteral("pdf"));
-                object.insert(QStringLiteral("path"), item.path);
-                object.insert(QStringLiteral("page"), item.page);
-            } else {
-                object.insert(QStringLiteral("type"), QStringLiteral("image"));
-                object.insert(QStringLiteral("data"), item.data);
-            }
-            object.insert(QStringLiteral("x"), rounded(item.rect.x()));
-            object.insert(QStringLiteral("y"), rounded(item.rect.y()));
-            object.insert(QStringLiteral("w"), rounded(item.rect.width()));
-            object.insert(QStringLiteral("h"), rounded(item.rect.height()));
-        }
-        items.append(object);
+        items.append(itemToJson(item));
     }
 
-    QJsonObject root;
+    QJsonObject root = m_extra;
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("title"), m_title);
     root.insert(QStringLiteral("background"), m_background);
@@ -261,6 +328,33 @@ QByteArray CanvasDocument::toJson() const
     root.insert(QStringLiteral("strokes"), strokes);
     root.insert(QStringLiteral("items"), items);
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject CanvasDocument::itemToJson(const CanvasItem &item) const
+{
+    QJsonObject object = item.raw;
+    if (item.type == CanvasItem::Type::Unknown) {
+        return object;
+    }
+    object.insert(QStringLiteral("id"), item.id);
+    if (item.type == CanvasItem::Type::Pdf) {
+        object.insert(QStringLiteral("type"), QStringLiteral("pdf"));
+        object.insert(QStringLiteral("path"), item.path);
+        object.insert(QStringLiteral("page"), item.page);
+    } else if (item.type == CanvasItem::Type::Text) {
+        object.insert(QStringLiteral("type"), QStringLiteral("text"));
+        object.insert(QStringLiteral("text"), item.text);
+        object.insert(QStringLiteral("size"), rounded(item.fontSize));
+        object.insert(QStringLiteral("color"), item.color.name());
+    } else {
+        object.insert(QStringLiteral("type"), QStringLiteral("image"));
+        object.insert(QStringLiteral("data"), item.data);
+    }
+    object.insert(QStringLiteral("x"), rounded(item.rect.x()));
+    object.insert(QStringLiteral("y"), rounded(item.rect.y()));
+    object.insert(QStringLiteral("w"), rounded(item.rect.width()));
+    object.insert(QStringLiteral("h"), rounded(item.rect.height()));
+    return object;
 }
 
 CanvasDocument::SaveResult CanvasDocument::save(const QString &path, bool overwrite, QString *error)
@@ -322,6 +416,37 @@ void CanvasDocument::addStroke(const Ink::Brush &brush, const QList<Ink::Sample>
         });
 }
 
+void CanvasDocument::shapeLastStroke(const QList<QList<Ink::Sample>> &shape)
+{
+    if (m_strokes.isEmpty() || shape.isEmpty()) {
+        return;
+    }
+    const CanvasStroke drawn = m_strokes.constLast();
+    QList<CanvasStroke> strokes = m_strokes;
+    strokes.removeLast();
+    for (const QList<Ink::Sample> &samples : shape) {
+        CanvasStroke stroke = drawn;
+        stroke.id = newId();
+        stroke.samples = samples;
+        updateLanes(stroke);
+        strokes.append(stroke);
+    }
+    replaceStrokes(strokes);
+}
+
+void CanvasDocument::appendItem(const CanvasItem &item)
+{
+    push(
+        [this, item]() {
+            m_items.append(item);
+            Q_EMIT changed();
+        },
+        [this]() {
+            m_items.removeLast();
+            Q_EMIT changed();
+        });
+}
+
 void CanvasDocument::addImage(const QImage &image, const QRectF &rect)
 {
     if (image.isNull()) {
@@ -339,15 +464,7 @@ void CanvasDocument::addImage(const QImage &image, const QRectF &rect)
     item.rect = rect;
     item.image = image;
     item.data = QLatin1String("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
-    push(
-        [this, item]() {
-            m_items.append(item);
-            Q_EMIT changed();
-        },
-        [this]() {
-            m_items.removeLast();
-            Q_EMIT changed();
-        });
+    appendItem(item);
 }
 
 void CanvasDocument::addPdfPage(const QString &path, int page, const QRectF &rect)
@@ -358,15 +475,7 @@ void CanvasDocument::addPdfPage(const QString &path, int page, const QRectF &rec
     item.rect = rect;
     item.path = path;
     item.page = page;
-    push(
-        [this, item]() {
-            m_items.append(item);
-            Q_EMIT changed();
-        },
-        [this]() {
-            m_items.removeLast();
-            Q_EMIT changed();
-        });
+    appendItem(item);
 }
 
 void CanvasDocument::removeElements(QList<int> strokes, QList<int> items)
@@ -405,32 +514,15 @@ void CanvasDocument::removeElements(QList<int> strokes, QList<int> items)
         });
 }
 
-void CanvasDocument::moveElements(const QList<int> &strokes, const QList<int> &items, QPointF delta)
+void CanvasDocument::replaceElements(const QList<int> &strokes, const QList<CanvasStroke> &newStrokes, const QList<int> &items, const QList<CanvasItem> &newItems)
 {
-    if ((strokes.isEmpty() && items.isEmpty()) || delta.isNull()) {
-        return;
-    }
     QList<CanvasStroke> oldStrokes;
-    QList<CanvasStroke> newStrokes;
     for (const int index : strokes) {
-        CanvasStroke stroke = m_strokes.at(index);
-        oldStrokes.append(stroke);
-        for (Ink::Sample &sample : stroke.samples) {
-            sample.pos += delta;
-        }
-        updateLanes(stroke);
-        newStrokes.append(stroke);
+        oldStrokes.append(m_strokes.at(index));
     }
     QList<CanvasItem> oldItems;
-    QList<CanvasItem> newItems;
     for (const int index : items) {
-        CanvasItem item = m_items.at(index);
-        oldItems.append(item);
-        item.rect.translate(delta);
-        // unknown items are written from their raw object
-        item.raw.insert(QStringLiteral("x"), item.rect.x());
-        item.raw.insert(QStringLiteral("y"), item.rect.y());
-        newItems.append(item);
+        oldItems.append(m_items.at(index));
     }
     const auto apply = [this, strokes, items](const QList<CanvasStroke> &s, const QList<CanvasItem> &it) {
         for (qsizetype i = 0; i < strokes.size(); ++i) {
@@ -444,27 +536,296 @@ void CanvasDocument::moveElements(const QList<int> &strokes, const QList<int> &i
     push([apply, newStrokes, newItems]() { apply(newStrokes, newItems); }, [apply, oldStrokes, oldItems]() { apply(oldStrokes, oldItems); });
 }
 
-void CanvasDocument::setItemRect(int index, const QRectF &rect)
+static void setRect(CanvasItem &item, const QRectF &rect)
 {
-    const CanvasItem before = m_items.at(index);
-    if (before.rect == rect) {
+    item.rect = rect;
+    // unknown items are written from their raw object
+    item.raw.insert(QStringLiteral("x"), rect.x());
+    item.raw.insert(QStringLiteral("y"), rect.y());
+    item.raw.insert(QStringLiteral("w"), rect.width());
+    item.raw.insert(QStringLiteral("h"), rect.height());
+}
+
+void CanvasDocument::moveElements(const QList<int> &strokes, const QList<int> &items, QPointF delta)
+{
+    if ((strokes.isEmpty() && items.isEmpty()) || delta.isNull()) {
         return;
     }
-    CanvasItem after = before;
-    after.rect = rect;
-    after.raw.insert(QStringLiteral("x"), rect.x());
-    after.raw.insert(QStringLiteral("y"), rect.y());
-    after.raw.insert(QStringLiteral("w"), rect.width());
-    after.raw.insert(QStringLiteral("h"), rect.height());
+    QList<CanvasStroke> newStrokes;
+    for (const int index : strokes) {
+        CanvasStroke stroke = m_strokes.at(index);
+        translate(stroke, delta);
+        newStrokes.append(stroke);
+    }
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        CanvasItem item = m_items.at(index);
+        setRect(item, item.rect.translated(delta));
+        newItems.append(item);
+    }
+    replaceElements(strokes, newStrokes, items, newItems);
+}
+
+void CanvasDocument::scaleElements(const QList<int> &strokes, const QList<int> &items, QPointF origin, double factor)
+{
+    if ((strokes.isEmpty() && items.isEmpty()) || !(factor > 0) || factor == 1.0) {
+        return;
+    }
+    QList<CanvasStroke> newStrokes;
+    for (const int index : strokes) {
+        CanvasStroke stroke = m_strokes.at(index);
+        for (Ink::Sample &sample : stroke.samples) {
+            sample.pos = origin + (sample.pos - origin) * factor;
+        }
+        stroke.brush.size *= factor;
+        updateLanes(stroke);
+        newStrokes.append(stroke);
+    }
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        CanvasItem item = m_items.at(index);
+        item.fontSize *= factor;
+        setRect(item, QRectF(origin + (item.rect.topLeft() - origin) * factor, item.rect.size() * factor));
+        newItems.append(item);
+    }
+    replaceElements(strokes, newStrokes, items, newItems);
+}
+
+void CanvasDocument::recolorElements(const QList<int> &strokes, const QList<int> &items, const QColor &color)
+{
+    QList<int> changedStrokes;
+    QList<CanvasStroke> newStrokes;
+    for (const int index : strokes) {
+        CanvasStroke stroke = m_strokes.at(index);
+        if (stroke.brush.color != color) {
+            stroke.brush.color = color;
+            changedStrokes.append(index);
+            newStrokes.append(stroke);
+        }
+    }
+    QList<int> changedItems;
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        CanvasItem item = m_items.at(index);
+        if (item.type == CanvasItem::Type::Text && item.color != color) {
+            item.color = color;
+            changedItems.append(index);
+            newItems.append(item);
+        }
+    }
+    if (!changedStrokes.isEmpty() || !changedItems.isEmpty()) {
+        replaceElements(changedStrokes, newStrokes, changedItems, newItems);
+    }
+}
+
+void CanvasDocument::thickenElements(const QList<int> &strokes, const QList<int> &items, double factor)
+{
+    QList<CanvasStroke> newStrokes;
+    for (const int index : strokes) {
+        CanvasStroke stroke = m_strokes.at(index);
+        stroke.brush.size = std::clamp(stroke.brush.size * factor, 0.3, 100.0);
+        updateLanes(stroke);
+        newStrokes.append(stroke);
+    }
+    QList<int> texts;
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        CanvasItem item = m_items.at(index);
+        if (item.type == CanvasItem::Type::Text) {
+            item.fontSize = std::clamp(item.fontSize * factor, 4.0, 400.0);
+            item.rect.setHeight(textHeight(item.text, item.fontSize, item.rect.width()));
+            texts.append(index);
+            newItems.append(item);
+        }
+    }
+    if (!strokes.isEmpty() || !texts.isEmpty()) {
+        replaceElements(strokes, newStrokes, texts, newItems);
+    }
+}
+
+QByteArray CanvasDocument::copyElements(QList<int> strokes, QList<int> items) const
+{
+    std::sort(strokes.begin(), strokes.end()); // keeps what lies on top on top
+    std::sort(items.begin(), items.end());
+    CanvasDocument copy;
+    for (const int index : std::as_const(strokes)) {
+        copy.m_strokes.append(m_strokes.at(index));
+    }
+    for (const int index : std::as_const(items)) {
+        CanvasItem item = m_items.at(index);
+        if (item.type == CanvasItem::Type::Pdf) {
+            item.path = resolvedPath(item.path); // the other note may be in another folder
+        }
+        copy.m_items.append(item);
+    }
+    return copy.toJson();
+}
+
+static bool readElements(const QByteArray &data, QList<CanvasStroke> *strokes, QList<CanvasItem> *items)
+{
+    const QJsonObject root = QJsonDocument::fromJson(data).object();
+    const QJsonArray strokeArray = root.value(QLatin1String("strokes")).toArray();
+    for (const QJsonValue &value : strokeArray) {
+        CanvasStroke stroke = readStroke(value.toObject());
+        if (!stroke.samples.isEmpty()) {
+            updateLanes(stroke);
+            strokes->append(stroke);
+        }
+    }
+    const QJsonArray itemArray = root.value(QLatin1String("items")).toArray();
+    for (const QJsonValue &value : itemArray) {
+        items->append(readItem(value.toObject()));
+    }
+    return !strokes->isEmpty() || !items->isEmpty();
+}
+
+static QRectF rectOf(const QList<CanvasStroke> &strokes, const QList<CanvasItem> &items)
+{
+    QRectF rect;
+    for (const CanvasStroke &stroke : strokes) {
+        rect = rect.united(stroke.bounds);
+    }
+    for (const CanvasItem &item : items) {
+        rect = rect.united(item.rect);
+    }
+    return rect;
+}
+
+QRectF CanvasDocument::copiedRect(const QByteArray &data)
+{
+    QList<CanvasStroke> strokes;
+    QList<CanvasItem> items;
+    readElements(data, &strokes, &items);
+    return rectOf(strokes, items);
+}
+
+bool CanvasDocument::pasteElements(const QByteArray &data, QPointF centre, QList<int> *strokes, QList<int> *items)
+{
+    QList<CanvasStroke> newStrokes;
+    QList<CanvasItem> newItems;
+    if (!readElements(data, &newStrokes, &newItems)) {
+        return false;
+    }
+    const QPointF delta = centre - rectOf(newStrokes, newItems).center();
+    for (CanvasStroke &stroke : newStrokes) {
+        stroke.id = newId();
+        translate(stroke, delta);
+    }
+    for (CanvasItem &item : newItems) {
+        item.id = newId();
+        item.raw.insert(QStringLiteral("id"), item.id);
+        setRect(item, item.rect.translated(delta));
+    }
+    strokes->clear();
+    items->clear();
+    for (qsizetype i = 0; i < newStrokes.size(); ++i) {
+        strokes->append(int(m_strokes.size() + i));
+    }
+    for (qsizetype i = 0; i < newItems.size(); ++i) {
+        items->append(int(m_items.size() + i));
+    }
     push(
-        [this, index, after]() {
-            m_items[index] = after;
+        [this, newStrokes, newItems]() {
+            m_strokes.append(newStrokes);
+            m_items.append(newItems);
             Q_EMIT changed();
         },
-        [this, index, before]() {
-            m_items[index] = before;
+        [this, s = newStrokes.size(), i = newItems.size()]() {
+            m_strokes.remove(m_strokes.size() - s, s);
+            m_items.remove(m_items.size() - i, i);
             Q_EMIT changed();
         });
+    return true;
+}
+
+double CanvasDocument::textHeight(const QString &text, double fontSize, double width)
+{
+    return layoutText(text, fontSize, width, nullptr, QPointF());
+}
+
+void CanvasDocument::addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect)
+{
+    CanvasItem item;
+    item.id = newId();
+    item.type = CanvasItem::Type::Text;
+    item.text = text;
+    item.fontSize = fontSize;
+    item.color = color;
+    item.rect = QRectF(rect.topLeft(), QSizeF(rect.width(), textHeight(text, fontSize, rect.width())));
+    appendItem(item);
+}
+
+void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color)
+{
+    CanvasItem item = m_items.at(index);
+    if (item.text == text && qFuzzyCompare(item.fontSize, fontSize) && item.color == color) {
+        return;
+    }
+    item.text = text;
+    item.fontSize = fontSize;
+    item.color = color;
+    item.rect.setHeight(textHeight(text, fontSize, item.rect.width()));
+    replaceElements({}, {}, {index}, {item});
+}
+
+void CanvasDocument::setTextWidth(int index, double width)
+{
+    CanvasItem item = m_items.at(index);
+    width = std::max(width, 2 * item.fontSize);
+    if (qFuzzyCompare(item.rect.width(), width)) {
+        return;
+    }
+    item.rect.setSize(QSizeF(width, textHeight(item.text, item.fontSize, width)));
+    replaceElements({}, {}, {index}, {item});
+}
+
+void CanvasDocument::elementsBelow(double y, QList<int> *strokes, QList<int> *items) const
+{
+    strokes->clear();
+    items->clear();
+    for (int i = 0; i < m_strokes.size(); ++i) {
+        if (m_strokes.at(i).bounds.center().y() > y) {
+            strokes->append(i);
+        }
+    }
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (m_items.at(i).rect.center().y() > y) {
+            items->append(i);
+        }
+    }
+}
+
+bool CanvasDocument::elementAt(QPointF pos, double tolerance, int *stroke, int *item) const
+{
+    *stroke = -1;
+    *item = -1;
+    for (int i = int(m_strokes.size()) - 1; i >= 0; --i) {
+        const CanvasStroke &candidate = m_strokes.at(i);
+        Ink::Lanes lanes = candidate.lanes; // only a test, the stroke keeps its own
+        if (candidate.bounds.adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(pos) && Ink::erase(&lanes, pos, pos, tolerance)) {
+            *stroke = i;
+            return true;
+        }
+    }
+    for (int i = int(m_items.size()) - 1; i >= 0; --i) {
+        if (m_items.at(i).rect.contains(pos)) {
+            *item = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+QRectF CanvasDocument::boundsOf(const QList<int> &strokes, const QList<int> &items) const
+{
+    QRectF rect;
+    for (const int index : strokes) {
+        rect = rect.united(m_strokes.at(index).bounds);
+    }
+    for (const int index : items) {
+        rect = rect.united(m_items.at(index).rect);
+    }
+    return rect;
 }
 
 void CanvasDocument::setBackground(const QString &background)
@@ -496,16 +857,22 @@ void CanvasDocument::setBlackPaper(bool black)
     push([apply, black]() { apply(black); }, [apply, black]() { apply(!black); });
 }
 
+QColor CanvasDocument::onPaper(const QColor &color) const
+{
+    const QColor hsl = color.toHsl();
+    if (m_blackPaper && hsl.lightnessF() < 0.5F) {
+        return QColor::fromHslF(std::max(0.0F, hsl.hslHueF()), hsl.hslSaturationF(), 1.0F - hsl.lightnessF()).toRgb();
+    }
+    return color;
+}
+
 Ink::Brush CanvasDocument::onPaper(Ink::Brush brush) const
 {
-    const QColor hsl = brush.color.toHsl();
-    if (m_blackPaper && hsl.lightnessF() < 0.5F) {
-        brush.color = QColor::fromHslF(std::max(0.0F, hsl.hslHueF()), hsl.hslSaturationF(), 1.0F - hsl.lightnessF()).toRgb();
-    }
+    brush.color = onPaper(brush.color);
     return brush;
 }
 
-QRectF CanvasDocument::erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius)
+QRectF CanvasDocument::erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius, bool wholeStrokes)
 {
     const QRectF reach = QRectF(a, b).normalized().adjusted(-radius - 1, -radius - 1, radius + 1, radius + 1);
     QRectF changed;
@@ -517,6 +884,9 @@ QRectF CanvasDocument::erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b,
             continue;
         }
         changed = changed.united(stroke.bounds);
+        if (wholeStrokes) {
+            continue;
+        }
         for (qsizetype i = 0; i < pieces.size(); ++i) {
             CanvasStroke piece = stroke;
             if (i > 0) {
@@ -661,6 +1031,13 @@ void CanvasDocument::paintBackground(QPainter &painter, const QRectF &area) cons
 
 void CanvasDocument::paintItem(QPainter &painter, const CanvasItem &item, const QRectF &rect, double pixelsPerPoint) const
 {
+    if (item.type == CanvasItem::Type::Text) {
+        painter.save();
+        painter.setPen(onPaper(item.color));
+        layoutText(item.text, item.fontSize, rect.width(), &painter, rect.topLeft());
+        painter.restore();
+        return;
+    }
     QImage image = item.image;
     if (item.type == CanvasItem::Type::Pdf) {
         image = pdfImage(item, pixelsPerPoint);
