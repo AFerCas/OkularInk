@@ -73,7 +73,10 @@ copy_plugins() {
 }
 for c in platforms styles imageformats iconengines tls kf6/kio; do copy_plugins "$c" required; done
 # printing is built into Qt6PrintSupport.dll since Qt 6, older builds have a plugin
-for c in printsupport generic multimedia texttospeech kf6/sonnet; do copy_plugins "$c" optional; done
+for c in printsupport generic multimedia texttospeech; do copy_plugins "$c" optional; done
+# spell checking with the checker of Windows; the other plugins need libraries and dictionaries we do not ship
+mkdir -p "$BIN/plugins/kf6/sonnet"
+cp "$SYS_PLUGINS/kf6/sonnet/sonnet_ispellchecker.dll" "$BIN/plugins/kf6/sonnet/"
 
 mkdir -p "$BIN/plugins/kf6/parts" "$BIN/plugins/okular_generators"
 cp "$PART" "$BIN/plugins/kf6/parts/"
