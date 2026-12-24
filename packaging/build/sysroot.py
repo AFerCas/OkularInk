@@ -91,7 +91,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         paths = list(pool.map(lambda f: fetch(folder, f), chosen.values()))
     for path in paths:
-        subprocess.run(["tar", "--zstd", "--no-same-owner", "-xf", path, "-C", "/", "ucrt64"], check=True)
+        subprocess.run(["tar", "--zstd", "--no-same-owner", "--no-overwrite-dir", "-xf", path, "-C", "/", "ucrt64"], check=True)
     print("unpacked to /ucrt64")
 
 
