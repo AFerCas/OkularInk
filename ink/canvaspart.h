@@ -18,6 +18,8 @@
 
 #include <QList>
 #include <QPointer>
+#include <QPointF>
+#include <QTimer>
 #include <QUrl>
 
 class CanvasDocument;
@@ -26,6 +28,7 @@ class KActionMenu;
 class QAction;
 class QActionGroup;
 class QMimeType;
+class KConfigGroup;
 
 /** The part behind a handwritten note tab. */
 class CanvasPart : public KParts::ReadWritePart, public KDocumentViewer, public Okular::ViewerInterface
@@ -80,18 +83,30 @@ private Q_SLOTS:
     void slotUndo();
     void slotRedo();
     void slotPaste();
+    void slotAutosave();
     void slotZoomIn();
     void slotZoomOut();
     void slotActualSize();
+    void slotMenu(QPoint globalPos, QPointF pos);
 
 private:
     void setupActions();
+    QWidget *createSelectionBar();
+    static KConfigGroup settings();
+    void loadSettings();
+    void saveSettings();
     void selectPen(Ink::Tool tool);
+    /** For the selection if there is one, else for the text tool or the pen. */
+    void applyColor(const QColor &color);
+    void applyEraser();
+    void updateTools();
     void rebuildWidthMenu();
     void updateColorIcon();
     void updateCaption();
     bool write(const QString &path, bool overwrite);
     bool saveWithDialog();
+    /** Only over the version this note was read from or written to. False if it is still unsaved. */
+    bool autosave();
 
     CanvasDocument *m_document;
     CanvasView *m_view;
@@ -100,6 +115,18 @@ private:
     Ink::Tool m_tool = Ink::Tool::Ballpoint;
     QAction *m_colorAction = nullptr;
     KActionMenu *m_widthAction = nullptr;
+    KActionMenu *m_eraserAction = nullptr;
+    KActionMenu *m_zoomAction = nullptr;
+    QActionGroup *m_colorGroup = nullptr;
+    QActionGroup *m_eraserSizeGroup = nullptr;
+    QActionGroup *m_eraserKindGroup = nullptr;
+    QList<QAction *> m_selectionActions;
+    double m_textSize = 14;
+    QColor m_textColor = QColor(0x11, 0x11, 0x11);
+    double m_eraserSize = 8;
+    bool m_eraseWhole = false;
+    QTimer m_autosaveTimer;
+    bool m_autosaveBlocked = false; ///< the file was changed elsewhere, only a person can decide
     QActionGroup *m_widthGroup = nullptr;
     QActionGroup *m_backgroundGroup = nullptr;
     QActionGroup *m_paperGroup = nullptr;
