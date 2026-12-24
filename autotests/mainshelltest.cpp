@@ -561,7 +561,6 @@ void MainShellTest::testNoteTabs()
     QVERIFY(part->isModified());
 
     // closing the window saves notes that have a file before it asks anything
-    QMetaObject::invokeMethod(part, "closeUrl", Q_ARG(bool, false)); // leaves a draft, see CanvasTest
     shell->setActiveTab(1);
     paper = shell->m_tabs[1].part->widget();
     shell->m_tabs[1].part->actionCollection()->action(QStringLiteral("canvas_text"))->trigger();
