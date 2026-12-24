@@ -70,6 +70,16 @@ public:
     {
         return m_background;
     }
+    bool blackPaper() const
+    {
+        return m_blackPaper;
+    }
+    QColor paperColor() const
+    {
+        return m_blackPaper ? Qt::black : Qt::white;
+    }
+    /** The brush as it looks on this paper: dark ink turns light on black, the stored colour stays. */
+    Ink::Brush onPaper(Ink::Brush brush) const;
     QString title() const
     {
         return m_title;
@@ -97,6 +107,7 @@ public:
     void moveElements(const QList<int> &strokes, const QList<int> &items, QPointF delta);
     void setItemRect(int index, const QRectF &rect);
     void setBackground(const QString &background);
+    void setBlackPaper(bool black);
 
     /** Rubs out what a round eraser covers on its way from a to b. Returns the area that changed, null if none. */
     static QRectF erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius);
@@ -133,6 +144,7 @@ private:
     QList<CanvasItem> m_items;
     QString m_title;
     QString m_background;
+    bool m_blackPaper = false;
     QString m_path; ///< absolute path of the file last loaded or saved
     QByteArray m_diskHash; ///< its content at that moment
     QUndoStack *m_undo;

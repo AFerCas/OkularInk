@@ -146,6 +146,7 @@ void CanvasDocument::clear()
     m_items.clear();
     m_title.clear();
     m_background = QStringLiteral("plain");
+    m_blackPaper = false;
     m_path.clear();
     m_diskHash.clear();
     m_pdfCache.clear();
@@ -201,6 +202,7 @@ bool CanvasDocument::load(const QString &path, QString *error)
     m_items = items;
     m_title = root.value(QLatin1String("title")).toString();
     m_background = root.value(QLatin1String("background")).toString(QStringLiteral("plain"));
+    m_blackPaper = root.value(QLatin1String("paper")).toString() == QLatin1String("black");
     m_path = QFileInfo(path).absoluteFilePath();
     m_diskHash = hashOf(data);
     m_pdfCache.clear();
@@ -253,6 +255,9 @@ QByteArray CanvasDocument::toJson() const
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("title"), m_title);
     root.insert(QStringLiteral("background"), m_background);
+    if (m_blackPaper) {
+        root.insert(QStringLiteral("paper"), QStringLiteral("black"));
+    }
     root.insert(QStringLiteral("strokes"), strokes);
     root.insert(QStringLiteral("items"), items);
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
@@ -479,6 +484,27 @@ void CanvasDocument::setBackground(const QString &background)
         });
 }
 
+void CanvasDocument::setBlackPaper(bool black)
+{
+    if (m_blackPaper == black) {
+        return;
+    }
+    const auto apply = [this](bool value) {
+        m_blackPaper = value;
+        Q_EMIT changed();
+    };
+    push([apply, black]() { apply(black); }, [apply, black]() { apply(!black); });
+}
+
+Ink::Brush CanvasDocument::onPaper(Ink::Brush brush) const
+{
+    const QColor hsl = brush.color.toHsl();
+    if (m_blackPaper && hsl.lightnessF() < 0.5F) {
+        brush.color = QColor::fromHslF(std::max(0.0F, hsl.hslHueF()), hsl.hslSaturationF(), 1.0F - hsl.lightnessF()).toRgb();
+    }
+    return brush;
+}
+
 QRectF CanvasDocument::erase(QList<CanvasStroke> *strokes, QPointF a, QPointF b, double radius)
 {
     const QRectF reach = QRectF(a, b).normalized().adjusted(-radius - 1, -radius - 1, radius + 1, radius + 1);
@@ -576,13 +602,16 @@ bool CanvasDocument::exportPdf(const QString &path, QString *error) const
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         painter.scale(pageSize.width() / area.width(), pageSize.height() / area.height());
         painter.translate(-area.topLeft());
+        if (m_blackPaper) {
+            painter.fillRect(area, paperColor());
+        }
         paintBackground(painter, area);
         for (const CanvasItem &item : m_items) {
             paintItem(painter, item, item.rect, 300.0 / 72.0);
         }
         for (const CanvasStroke &stroke : m_strokes) {
             painter.save();
-            Ink::paint(painter, stroke.brush, stroke.lanes);
+            Ink::paint(painter, onPaper(stroke.brush), stroke.lanes);
             painter.restore();
         }
         if (!painter.end()) {
@@ -610,7 +639,7 @@ void CanvasDocument::paintBackground(QPainter &painter, const QRectF &area) cons
     const double firstY = std::ceil(area.top() / step) * step;
 
     painter.save();
-    painter.setPen(QPen(QColor(0xc8, 0xd2, 0xe0), dots ? 1.6 : 0.5, Qt::SolidLine, Qt::RoundCap));
+    painter.setPen(QPen(m_blackPaper ? QColor(0x3c, 0x44, 0x50) : QColor(0xc8, 0xd2, 0xe0), dots ? 1.6 : 0.5, Qt::SolidLine, Qt::RoundCap));
     if (dots) {
         for (double y = firstY; y <= area.bottom(); y += step) {
             for (double x = firstX; x <= area.right(); x += step) {

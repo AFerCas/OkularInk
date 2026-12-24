@@ -74,7 +74,7 @@ void CanvasView::updateCursor(bool eraserEnd)
     } else if (eraserEnd || m_mode == Mode::Eraser) {
         setCursor(Ink::eraserCursor(EraserPixels, devicePixelRatioF()));
     } else if (m_mode == Mode::Pen) {
-        setCursor(Ink::nibCursor(m_brush, m_scale, devicePixelRatioF()));
+        setCursor(Ink::nibCursor(m_document->onPaper(m_brush), m_scale, devicePixelRatioF()));
     } else if (m_mode == Mode::Lasso) {
         setCursor(Qt::CrossCursor);
     } else {
@@ -121,6 +121,7 @@ void CanvasView::documentChanged()
     m_rubbed.clear();
     m_lasso.clear();
     clearSelection();
+    updateCursor(); // the paper may have changed
 }
 
 void CanvasView::strokeAppended()
@@ -131,7 +132,7 @@ void CanvasView::strokeAppended()
         painter.setRenderHint(QPainter::Antialiasing);
         painter.translate(m_pan);
         painter.scale(m_scale, m_scale);
-        Ink::paint(painter, stroke.brush, stroke.lanes);
+        Ink::paint(painter, m_document->onPaper(stroke.brush), stroke.lanes);
     }
     update();
 }
@@ -352,7 +353,7 @@ void CanvasView::renderCache()
     }
     m_cache = QPixmap(pixels);
     m_cache.setDevicePixelRatio(dpr);
-    m_cache.fill(Qt::white); // paper stays white in dark themes
+    m_cache.fill(m_document->paperColor()); // chosen per note, whatever the theme
 
     QPainter painter(&m_cache);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -374,7 +375,7 @@ void CanvasView::repairCache(const QRectF &area)
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     const QRect pixels = QRectF(area.topLeft() * m_scale + m_pan, area.size() * m_scale).toAlignedRect().adjusted(-1, -1, 1, 1);
     painter.setClipRect(pixels);
-    painter.fillRect(pixels, Qt::white);
+    painter.fillRect(pixels, m_document->paperColor());
     painter.translate(m_pan);
     painter.scale(m_scale, m_scale);
     paintContent(painter, QRectF(toContent(pixels.topLeft()), QSizeF(pixels.size()) / m_scale));
@@ -400,7 +401,7 @@ void CanvasView::paintContent(QPainter &painter, const QRectF &area)
             continue;
         }
         painter.save();
-        Ink::paint(painter, strokes.at(i).brush, strokes.at(i).lanes);
+        Ink::paint(painter, m_document->onPaper(strokes.at(i).brush), strokes.at(i).lanes);
         painter.restore();
     }
 }
@@ -420,7 +421,7 @@ void CanvasView::paintEvent(QPaintEvent *)
 
     if (m_action == Action::Draw && !m_live.isEmpty()) {
         painter.save();
-        Ink::paint(painter, m_brush, Ink::makeLanes(m_brush, m_live));
+        Ink::paint(painter, m_document->onPaper(m_brush), Ink::makeLanes(m_brush, m_live));
         painter.restore();
     }
 
@@ -438,7 +439,7 @@ void CanvasView::paintEvent(QPaintEvent *)
         for (const int index : std::as_const(m_selectedStrokes)) {
             const CanvasStroke &stroke = m_document->strokes().at(index);
             painter.save();
-            Ink::paint(painter, stroke.brush, stroke.lanes);
+            Ink::paint(painter, m_document->onPaper(stroke.brush), stroke.lanes);
             painter.restore();
         }
         painter.restore();

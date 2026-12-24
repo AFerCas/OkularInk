@@ -102,6 +102,7 @@ private:
     KActionMenu *m_widthAction = nullptr;
     QActionGroup *m_widthGroup = nullptr;
     QActionGroup *m_backgroundGroup = nullptr;
+    QActionGroup *m_paperGroup = nullptr;
 };
 
 #endif

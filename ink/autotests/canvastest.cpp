@@ -23,6 +23,7 @@ private Q_SLOTS:
     void conflict();
     void exportPageSize();
     void eraser();
+    void blackPaper();
 
 private:
     static QList<Ink::Sample> line(double y)
@@ -181,6 +182,34 @@ void CanvasTest::eraser()
     QCOMPARE(document.strokes().at(1).samples.at(1).pos, QPointF(110, 50));
     document.undoStack()->redo();
     QCOMPARE(document.strokes().size(), 5);
+}
+
+void CanvasTest::blackPaper()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("a.okink.json"));
+    QString error;
+    CanvasDocument document;
+    Ink::Brush brush = Ink::defaultBrush(Ink::Tool::Ballpoint);
+    brush.color = QColor(0x11, 0x11, 0x11);
+    document.addStroke(brush, line(20));
+    QCOMPARE(document.onPaper(brush).color.name(), QStringLiteral("#111111"));
+
+    document.setBlackPaper(true);
+    QVERIFY(document.onPaper(brush).color.lightnessF() > 0.9);
+    QCOMPARE(document.strokes().at(0).brush.color.name(), QStringLiteral("#111111")); // the ink itself is not changed
+    brush.color = Qt::yellow;
+    QCOMPARE(document.onPaper(brush).color.name(), QStringLiteral("#ffff00"));
+    QCOMPARE(document.save(path, false, &error), CanvasDocument::SaveResult::Ok);
+
+    CanvasDocument second;
+    QVERIFY2(second.load(path, &error), qPrintable(error));
+    QVERIFY(second.blackPaper());
+    document.undoStack()->undo();
+    QVERIFY(!document.blackPaper());
+    QCOMPARE(document.strokes().size(), 1);
+    second.clear();
+    QVERIFY(!second.blackPaper());
 }
 
 QTEST_MAIN(CanvasTest)

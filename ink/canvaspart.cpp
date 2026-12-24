@@ -103,6 +103,11 @@ CanvasPart::CanvasPart(QObject *parent)
         for (QAction *action : actions) {
             action->setChecked(action->data().toString() == m_document->background());
         }
+        const QList<QAction *> papers = m_paperGroup->actions();
+        for (QAction *action : papers) {
+            action->setChecked(action->data().toBool() == m_document->blackPaper());
+        }
+        updateColorIcon();
     });
 
     selectPen(Ink::Tool::Ballpoint);
@@ -190,6 +195,20 @@ void CanvasPart::setupActions()
     addBackground(QStringLiteral("grid"), i18n("Grid"));
     addBackground(QStringLiteral("dots"), i18n("Dots"));
 
+    background->addSeparator();
+    m_paperGroup = new QActionGroup(this);
+    for (const bool black : {false, true}) {
+        QAction *action = m_paperGroup->addAction(black ? i18n("Black Paper") : i18n("White Paper"));
+        action->setCheckable(true);
+        action->setData(black);
+        action->setChecked(black == m_document->blackPaper());
+        connect(action, &QAction::triggered, this, [this, black]() {
+            m_view->finishInteraction();
+            m_document->setBlackPaper(black);
+        });
+        background->addAction(action);
+    }
+
     const auto addCommand = [this, ac](const char *name, const QString &text, const char *icon, void (CanvasPart::*slot)()) {
         QAction *action = ac->addAction(QString::fromLatin1(name));
         action->setText(text);
@@ -273,7 +292,7 @@ void CanvasPart::selectPen(Ink::Tool tool)
 void CanvasPart::updateColorIcon()
 {
     QPixmap swatch(32, 32);
-    swatch.fill(m_brushes.at(static_cast<int>(m_tool)).color);
+    swatch.fill(m_document->onPaper(m_brushes.at(static_cast<int>(m_tool))).color);
     m_colorAction->setIcon(QIcon(swatch));
 }
 
