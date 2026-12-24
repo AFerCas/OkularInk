@@ -415,7 +415,7 @@ void addPencilRun(Lanes &lanes, const std::vector<Node> &run, double size, quint
     const double pen = lanes.penWidth;
     std::vector<double> core;
     for (const Node &node : run) {
-        core.push_back(std::max(pen, widthAt(Tool::Pencil, size, node.pr) - pen));
+        core.push_back(std::max(pen, widthAt(Tool::Pencil, size, node.pr) - 0.6 * pen));
     }
     addRun(lanes, run, core, laneCount(*std::max_element(core.begin(), core.end()), pen), roundStart, roundEnd);
 
