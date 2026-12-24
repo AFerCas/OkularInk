@@ -513,6 +513,7 @@ void CanvasTest::viewTyping()
         for (QTextBlock block = editor->document()->begin(); block.isValid(); block = block.next()) {
             lines += block.layout()->lineCount();
         }
+        qCDebug(QLoggingCategory("default")) << words.size() << lines << editor->viewport()->width() << editor->document()->idealWidth();
         QCOMPARE(lines, int(std::lround(CanvasDocument::textHeight(words.trimmed(), 14, 240) / lineHeight)));
     }
     editor->setPlainText(QStringLiteral("hello  \n"));

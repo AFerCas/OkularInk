@@ -847,6 +847,7 @@ void CanvasView::openEditor(QPointF at)
     m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_editor->setAttribute(Qt::WA_NoMousePropagation);
     m_editor->document()->setDocumentMargin(0);
+    m_editor->document()->setUseDesignMetrics(true); // like the large font of layoutText()
     m_editor->setPlainText(text);
     m_editor->moveCursor(QTextCursor::End);
     m_editor->installEventFilter(this);
