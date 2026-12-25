@@ -47,6 +47,7 @@
 #include "pageview.h"
 #include "settings.h"
 #include "signaturepartutils.h"
+#include "underlinealign.h" // OkularInk
 
 /** @short PickPointEngine */
 class PickPointEngine : public AnnotatorEngine
@@ -756,6 +757,7 @@ public:
                 q.setPoint(Okular::NormalizedPoint(r.left, r.top), 3);
                 ha->highlightQuads().append(q);
             }
+            alignUnderline(ha, item()->page()); // OkularInk
             ann = ha;
         }
 

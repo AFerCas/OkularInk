@@ -11,6 +11,7 @@
 #include "../core/document.h"
 #include "../core/page.h"
 #include "../part/inkengine.h"
+#include "../part/underlinealign.h"
 #include "../settings_core.h"
 
 class InkEngineTest : public QObject
@@ -22,6 +23,8 @@ private Q_SLOTS:
     void testStroke();
     void testEraser_data();
     void testEraser();
+    void testAlignUnderline_data();
+    void testAlignUnderline();
 };
 
 void InkEngineTest::testStroke_data()
@@ -158,6 +161,46 @@ void InkEngineTest::testEraser()
     eraser.reset();
     QVERIFY(!(page->annotations().first()->flags() & Okular::Annotation::BeingMoved));
     document.closeDocument();
+}
+
+void InkEngineTest::testAlignUnderline_data()
+{
+    QTest::addColumn<double>("bottom");
+    QTest::addColumn<double>("expected");
+    // the underline on the page is at 411.81 of 792 points
+    QTest::newRow("same line, other screen") << 412.149 << 411.81;
+    QTest::newRow("same line, a grid step higher") << 411.11 << 411.81;
+    QTest::newRow("next line") << 423.0 << 423.0;
+    QTest::newRow("line above") << 401.27 << 401.27;
+}
+
+void InkEngineTest::testAlignUnderline()
+{
+    QFETCH(double, bottom);
+    QFETCH(double, expected);
+
+    const auto makeUnderline = [](double left, double right, double bottomPoints) {
+        auto *annotation = new Okular::HighlightAnnotation();
+        annotation->setHighlightType(Okular::HighlightAnnotation::Underline);
+        const Okular::NormalizedRect r(left, (bottomPoints - 9.0) / 792, right, bottomPoints / 792);
+        annotation->setBoundingRectangle(r);
+        Okular::HighlightAnnotation::Quad q;
+        q.setPoint(Okular::NormalizedPoint(r.left, r.bottom), 0);
+        q.setPoint(Okular::NormalizedPoint(r.right, r.bottom), 1);
+        q.setPoint(Okular::NormalizedPoint(r.right, r.top), 2);
+        q.setPoint(Okular::NormalizedPoint(r.left, r.top), 3);
+        annotation->highlightQuads().append(q);
+        return annotation;
+    };
+
+    Okular::Page page(0, 612, 792, Okular::Rotation0);
+    page.addAnnotation(makeUnderline(0.18, 0.37, 411.81));
+    std::unique_ptr<Okular::HighlightAnnotation> underline(makeUnderline(0.38, 0.8, bottom));
+    alignUnderline(underline.get(), &page);
+    const Okular::HighlightAnnotation::Quad quad = underline->highlightQuads().constFirst();
+    QCOMPARE(quad.point(0).y * 792, expected);
+    QCOMPARE(quad.point(1).y * 792, expected);
+    QCOMPARE(quad.point(3).y * 792, bottom - 9.0);
 }
 
 QTEST_MAIN(InkEngineTest)
