@@ -779,6 +779,11 @@ public:
      */
     bool shouldAbortRender() const;
 
+    /**
+     * OkularInk: the ink annotations of the page must not be drawn, see Document::requestInkFreePixmap().
+     */
+    bool withoutInk() const;
+
 private:
     Q_DISABLE_COPY(PixmapRequest)
 

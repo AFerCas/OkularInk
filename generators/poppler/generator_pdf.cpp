@@ -1328,6 +1328,19 @@ QImage PDFGenerator::image(Okular::PixmapRequest *request)
     // note: thread safety is set on 'false' for the GUI (this) thread
     std::unique_ptr<Poppler::Page> p = pdfdoc->page(page->number());
 
+    // OkularInk: hidden for this render only, nobody else can read the document meanwhile
+    std::vector<std::pair<std::unique_ptr<Poppler::Annotation>, Poppler::Annotation::Flags>> hiddenInk;
+    if (p && request->withoutInk()) {
+        std::vector<std::unique_ptr<Poppler::Annotation>> ink = p->annotations({Poppler::Annotation::AInk});
+        for (std::unique_ptr<Poppler::Annotation> &annotation : ink) {
+            const Poppler::Annotation::Flags flags = annotation->flags();
+            if (!(flags & Poppler::Annotation::Hidden)) {
+                annotation->setFlags(flags | Poppler::Annotation::Hidden);
+                hiddenInk.emplace_back(std::move(annotation), flags);
+            }
+        }
+    }
+
     // 2. Take data from outputdev and attach it to the Page
     QImage img;
     if (p) {
@@ -1353,6 +1366,10 @@ QImage PDFGenerator::image(Okular::PixmapRequest *request)
     } else {
         img = QImage(request->width(), request->height(), QImage::Format_Mono);
         img.fill(Qt::white);
+    }
+
+    for (const auto &[annotation, flags] : hiddenInk) { // OkularInk
+        annotation->setFlags(flags);
     }
 
     if (p && genObjectRects) {

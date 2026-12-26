@@ -693,6 +693,12 @@ bool PixmapRequest::shouldAbortRender() const
     return d->mShouldAbortRender != 0;
 }
 
+// OkularInk
+bool PixmapRequest::withoutInk() const
+{
+    return d->mWithoutInk;
+}
+
 Okular::TilesManager *PixmapRequestPrivate::tilesManager() const
 {
     return mPage->d->tilesManager(mObserver);

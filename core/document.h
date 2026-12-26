@@ -603,6 +603,13 @@ public:
     quint64 notifiedRenderSerial() const;
 
     /**
+     * OkularInk: asks for a pixmap of the page without its ink annotations, @p visible is needed first.
+     * It is kept as pixmap of @p observer, which must be registered and must not ask for any other pixmap. It is not
+     * renewed when annotations change: remove and register the observer to get rid of it.
+     */
+    void requestInkFreePixmap(DocumentObserver *observer, int page, QSize pixels, const NormalizedRect &visible);
+
+    /**
      * Removes the given @p annotation from the given @p page.
      */
     void removePageAnnotation(int page, Annotation *annotation);

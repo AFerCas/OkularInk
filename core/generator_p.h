@@ -99,6 +99,7 @@ public:
     QAtomicInt mShouldAbortRender;
     QImage mResultImage;
     quint64 mSerial = 0; // OkularInk
+    bool mWithoutInk = false; // OkularInk
 };
 
 class TextRequestPrivate

@@ -11,6 +11,7 @@
 #include <KMessageBox>
 #include <QApplication>
 #include <QColor>
+#include <QDateTime> // OkularInk
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -30,6 +31,8 @@
 #include <QKeyEvent>
 #include <QStandardPaths>
 #include <QTabletEvent>
+#include <algorithm> // OkularInk
+#include <cmath>     // OkularInk
 #include <math.h>
 #include <memory>
 
@@ -38,11 +41,14 @@
 #include "core/annotations.h"
 #include "core/area.h"
 #include "core/document.h"
+#include "core/observer.h" // OkularInk
 #include "core/page.h"
 #include "core/signatureutils.h"
 #include "editannottooldialog.h"
 #include "gui/debug_ui.h"
 #include "gui/guiutils.h"
+#include "gui/pagepainter.h" // OkularInk
+#include "gui/pixelgrid.h"   // OkularInk
 #include "inkengine.h" // OkularInk
 #include "pageview.h"
 #include "settings.h"
@@ -946,6 +952,134 @@ private:
     int m_toolsCount;
 };
 
+// OkularInk
+/** @short The page the eraser is on, without its ink: what comes to light below erased ink. */
+class InkFreePage : public Okular::DocumentObserver
+{
+public:
+    InkFreePage(Okular::Document *document, PageView *pageView)
+        : m_document(document)
+        , m_pageView(pageView)
+    {
+        m_document->addObserver(this);
+    }
+
+    ~InkFreePage() override
+    {
+        m_document->removeObserver(this);
+    }
+
+    /** Asks for the picture unless it is there or on its way. */
+    void prepare(const PageViewItem *item)
+    {
+        const QList<Okular::Annotation *> annotations = item->page()->annotations();
+        if (std::ranges::none_of(annotations, &InkFreePage::isInk)) {
+            return;
+        }
+        const QRect visible = item->croppedGeometry().intersected(m_pageView->viewport()->rect().translated(m_pageView->contentAreaPosition()));
+        if (visible.isEmpty()) {
+            return;
+        }
+        const Okular::NormalizedRect rect(visible.translated(-item->uncroppedGeometry().topLeft()), item->uncroppedWidth(), item->uncroppedHeight());
+        const QSize pixels = pixelSize(item);
+        if (isCurrent(item)) {
+            if (rect == m_requested || item->page()->hasPixmap(this, pixels.width(), pixels.height(), rect)) {
+                return;
+            }
+        } else {
+            // frees the old picture and stops its render
+            m_document->cancelPixmapRequests(this);
+            m_document->removeObserver(this);
+            m_document->addObserver(this);
+            m_pageNumber = item->pageNumber();
+            m_pixels = pixels;
+            m_content = contentOf(item->page());
+        }
+        m_requested = rect;
+        m_document->requestInkFreePixmap(this, m_pageNumber, pixels, rect);
+    }
+
+    /** See InkBackground. */
+    bool paint(QPainter *painter, const QRect &clipRect, const PageViewItem *item)
+    {
+        if (clipRect.isEmpty() || !isCurrent(item)) {
+            return false;
+        }
+        const Okular::NormalizedRect rect(clipRect, item->uncroppedWidth(), item->uncroppedHeight());
+        if (!item->page()->hasPixmap(this, m_pixels.width(), m_pixels.height(), rect)) {
+            return false;
+        }
+        const QPoint crop = item->croppedGeometry().topLeft() - item->uncroppedGeometry().topLeft();
+        painter->save();
+        painter->translate(crop);
+        // at some display scales the outline of the page is on the outermost pixels
+        painter->setClipRect(QRect(QPoint(0, 0), item->croppedGeometry().size()).adjusted(1, 1, -1, -1), Qt::IntersectClip);
+        // the flags of PageView
+        constexpr int flags = PagePainter::Accessibility | PagePainter::EnhanceLinks | PagePainter::EnhanceImages | PagePainter::Highlights | PagePainter::TextSelection | PagePainter::Annotations;
+        PagePainter::paintCroppedPageOnPainter(painter, item->page(), this, flags, item->uncroppedWidth(), item->uncroppedHeight(), clipRect.translated(-crop), item->crop(), nullptr);
+        painter->restore();
+        return true;
+    }
+
+    /** The document is changing. It is going through its observers, so this one must stay registered. */
+    void forget()
+    {
+        m_pageNumber = -1;
+    }
+
+    void notifyPageChanged(int page, int flags) override
+    {
+        if (page == m_pageNumber && (flags & Pixmap)) {
+            m_pageView->viewport()->update();
+        }
+    }
+
+    void notifyContentsCleared(int flags) override
+    {
+        if (flags & Pixmap) {
+            m_requested = Okular::NormalizedRect();
+        }
+    }
+
+private:
+    static bool isInk(const Okular::Annotation *annotation)
+    {
+        return annotation->subType() == Okular::Annotation::AInk && (annotation->flags() & Okular::Annotation::ExternallyDrawn);
+    }
+
+    QSize pixelSize(const PageViewItem *item) const
+    {
+        const double dpr = m_pageView->devicePixelRatioF();
+        return QSize(int(std::ceil(item->uncroppedWidth() * dpr)), int(std::ceil(item->uncroppedHeight() * dpr)));
+    }
+
+    /** Changes with everything in the picture that can change while the document is open. */
+    static size_t contentOf(const Okular::Page *page)
+    {
+        size_t hash = size_t(page->rotation());
+        const QList<Okular::Annotation *> annotations = page->annotations();
+        for (const Okular::Annotation *annotation : annotations) {
+            if (!isInk(annotation)) {
+                const Okular::NormalizedRect r = annotation->boundingRectangle();
+                hash = qHashMulti(hash, annotation->uniqueName(), annotation->modificationDate().toMSecsSinceEpoch(), annotation->flags(), annotation->style().color().rgba(), annotation->style().opacity(), r.left, r.top, r.right, r.bottom);
+            }
+        }
+        return hash;
+    }
+
+    bool isCurrent(const PageViewItem *item) const
+    {
+        return item->pageNumber() == m_pageNumber && pixelSize(item) == m_pixels && contentOf(item->page()) == m_content;
+    }
+
+    Okular::Document *m_document;
+    PageView *m_pageView;
+    int m_pageNumber = -1;
+    QSize m_pixels;
+    size_t m_content = 0;
+    Okular::NormalizedRect m_requested;
+};
+
 /** PageViewAnnotator **/
 const int PageViewAnnotator::STAMP_TOOL_ID = 14;
 const int PageViewAnnotator::InkBallpointToolId = 15; // OkularInk
@@ -965,6 +1099,7 @@ PageViewAnnotator::PageViewAnnotator(PageView *parent, Okular::Document *storage
     , m_lastToolId(-1)
     , m_lockedItem(nullptr)
 {
+    m_inkFreePage = std::make_unique<InkFreePage>(m_document, m_pageView); // OkularInk
     reparseConfig();
     reparseBuiltinToolsConfig();
     reparseQuickToolsConfig();
@@ -1066,10 +1201,19 @@ void PageViewAnnotator::updateContentRect(const QRect &rect)
 void PageViewAnnotator::forgetItems()
 {
     m_pendingStrokes.clear();
+    m_inkFreePage->forget();
     if (InkEngine *ink = inkEngine()) {
         ink->reset();
         m_lockedItem = nullptr;
         m_lastDrawnRect = QRect();
+    }
+}
+
+void PageViewAnnotator::penNear(PageViewItem *item, bool eraserEnd)
+{
+    const InkEngine *ink = inkEngine();
+    if (ink && item && (eraserEnd || ink->erases())) {
+        m_inkFreePage->prepare(item);
     }
 }
 
@@ -1108,8 +1252,32 @@ void PageViewAnnotator::pageChanged(int pageNumber, int changedFlags)
 
 void PageViewAnnotator::paintPendingStrokes(QPainter *painter, const QRect paintRect) const
 {
+    // where the eraser was at work, the old ink may still be in the page pixmap
+    QSet<const PageViewItem *> done;
     for (const PendingStroke &stroke : m_pendingStrokes) {
         const PageViewItem *item = stroke.item;
+        const QRect clip = paintRect.intersected(item->croppedGeometry());
+        if (!stroke.ink.erased || done.contains(item) || !item->isVisible() || clip.isEmpty()) {
+            continue;
+        }
+        const QSizeF size = item->page()->sizeInPoints();
+        painter->save();
+        painter->setClipRect(clip, Qt::IntersectClip);
+        painter->translate(item->uncroppedGeometry().topLeft());
+        if (m_inkFreePage->paint(painter, clip.translated(-item->uncroppedGeometry().topLeft()), item)) {
+            done.insert(item);
+            PixelGrid::snapOrigin(painter);
+            painter->scale(item->uncroppedWidth() / size.width(), item->uncroppedHeight() / size.height());
+            paintPageInk(*painter, item->page());
+        }
+        painter->restore();
+    }
+
+    for (const PendingStroke &stroke : m_pendingStrokes) {
+        const PageViewItem *item = stroke.item;
+        if (done.contains(item)) {
+            continue;
+        }
         const InkRepaint &ink = stroke.ink;
         if (!item->isVisible() || !item->croppedGeometry().intersects(paintRect) || ink.lanes.paths.isEmpty() == bool(m_document->page(item->pageNumber())->annotation(ink.name))) {
             continue;
@@ -1121,6 +1289,7 @@ void PageViewAnnotator::paintPendingStrokes(QPainter *painter, const QRect paint
         painter->save();
         painter->setClipRect(paintRect.intersected(item->croppedGeometry()), Qt::IntersectClip);
         painter->translate(item->uncroppedGeometry().topLeft());
+        PixelGrid::snapOrigin(painter);
         painter->scale(item->uncroppedWidth() / size.width(), item->uncroppedHeight() / size.height());
         if (ink.hiddenSerial) {
             Ink::Brush white;
@@ -1172,6 +1341,11 @@ QRect PageViewAnnotator::performRouteMouseOrTabletEvent(const AnnotatorEngine::E
         if (!item) {
             return QRect();
         }
+    }
+
+    // OkularInk: before the engine asks for its own render, the first one is started first
+    if (ink && button != AnnotatorEngine::Right) {
+        penNear(m_lockedItem ? m_lockedItem : item);
     }
 
     // 1. lock engine to current item
@@ -1493,6 +1667,11 @@ void PageViewAnnotator::selectTool(AnnotationTools *toolsDefinition, int toolId,
                 m_engine = new InkLassoEngine(engineElement, m_document);
             } else {
                 qCWarning(OkularUiDebug).nospace() << "tools.xml: engine type:'" << type << "' is not defined!";
+            }
+
+            // OkularInk
+            if (InkEngine *ink = inkEngine()) {
+                ink->setBackground([this](QPainter *painter, const QRect &clipRect) { return m_lockedItem && m_inkFreePage->paint(painter, clipRect, m_lockedItem); });
             }
 
             if (showTip == ShowTip::Yes) {

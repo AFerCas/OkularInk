@@ -8,6 +8,7 @@
 #define _OKULAR_PAGEVIEWANNOTATOR_H_
 
 #include <QObject>
+#include <memory> // OkularInk
 #include <qdom.h>
 
 #include <KActionCollection>
@@ -33,6 +34,7 @@ class AnnotatorEngine;
 class AnnotationTools;
 class PageView;
 class InkEngine; // OkularInk
+class InkFreePage; // OkularInk
 
 /**
  * @short PageView object devoted to annotation creation/handling.
@@ -85,6 +87,8 @@ public:
     void pageChanged(int pageNumber, int changedFlags);
     // OkularInk: the PageViewItems are about to be deleted
     void forgetItems();
+    // OkularInk: a pen is above the page; if it is going to erase, the page without ink is made ready
+    void penNear(PageViewItem *item, bool eraserEnd = false);
 
     QRect routeMouseEvent(QMouseEvent *event, PageViewItem *item);
     QRect routeTabletEvent(QTabletEvent *event, PageViewItem *item, const QPoint localOriginInGlobal);
@@ -181,6 +185,7 @@ private:
     void updateContentRect(const QRect &rect);
     void paintPendingStrokes(QPainter *painter, const QRect paintRect) const;
     QList<PendingStroke> m_pendingStrokes;
+    std::unique_ptr<InkFreePage> m_inkFreePage;
 
     // global class pointers
     Okular::Document *m_document;

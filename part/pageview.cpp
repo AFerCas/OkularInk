@@ -2531,6 +2531,11 @@ void PageView::tabletEvent(QTabletEvent *e)
         // routeTabletEvent will accept or ignore event as appropriate
         d->annotator->routeTabletEvent(e, pageItem, localOriginInGlobal);
     } else {
+        // OkularInk: the eraser end comes near
+        if (d->annotator && d->annotator->active() && e->pointerType() == QPointingDevice::PointerType::Eraser) {
+            const QPointF eventPos = contentAreaPoint(e->position());
+            d->annotator->penNear(pickItemOnPoint(eventPos.x(), eventPos.y()), true);
+        }
         e->ignore();
     }
 }

@@ -20,6 +20,7 @@
 #include "core/area.h"
 #include "core/document.h"
 #include "core/page.h"
+#include "gui/pixelgrid.h"
 
 namespace
 {
@@ -85,6 +86,27 @@ Okular::NormalizedPoint unrotated(double x, double y, Okular::Rotation rotation)
 constexpr int BeingErased = Okular::Annotation::BeingMoved | Okular::Annotation::BeingResized;
 }
 
+void paintPageInk(QPainter &painter, const Okular::Page *page)
+{
+    const QSizeF size = page->sizeInPoints();
+    const QRectF clip = painter.clipBoundingRect();
+    const QList<Okular::InkAnnotation *> annotations = inkAnnotations(page);
+    for (const Okular::InkAnnotation *annotation : annotations) {
+        if ((annotation->flags() & BeingErased) == BeingErased || !(annotation->flags() & Okular::Annotation::ExternallyDrawn)) {
+            continue;
+        }
+        const Okular::NormalizedRect r = annotation->transformedBoundingRectangle();
+        const double margin = annotation->style().width() + 1;
+        if (!QRectF(r.left * size.width(), r.top * size.height(), r.width() * size.width(), r.height() * size.height()).adjusted(-margin, -margin, margin, margin).intersects(clip)) {
+            continue;
+        }
+        Ink::Brush brush;
+        brush.color = annotation->style().color();
+        brush.opacity = annotation->style().opacity();
+        Ink::paint(painter, brush, lanesOf(annotation, size));
+    }
+}
+
 /** InkEngine */
 
 InkEngine::InkEngine(const QDomElement &engineElement, Okular::Document *document)
@@ -110,6 +132,7 @@ QRect InkEngine::event(EventType type, Button button, Modifiers modifiers, doubl
             m_busy = false;
             if (!m_flipEraser) {
                 m_flipEraser = std::make_unique<InkEraserEngine>(m_emptyElement, m_document);
+                m_flipEraser->setBackground(m_background);
             }
         }
     }
@@ -159,10 +182,26 @@ void InkEngine::paint(QPainter *painter, double xScale, double yScale, const QRe
     painter->save();
     // the clip keeps translucent ink from being blended twice when the paint event has several rects
     painter->setClipRect(clipRect, Qt::IntersectClip);
+    paintBelow(painter, clipRect);
+    PixelGrid::snapOrigin(painter); // as the page itself
     painter->setRenderHint(QPainter::Antialiasing);
     painter->scale(xScale / m_pageSize.width(), yScale / m_pageSize.height());
     paintPoints(*painter);
     painter->restore();
+}
+
+void InkEngine::paintBelow(QPainter *, const QRect &)
+{
+}
+
+void InkEngine::setBackground(const InkBackground &background)
+{
+    m_background = background;
+}
+
+bool InkEngine::erases() const
+{
+    return m_eraserEnd || isEraser();
 }
 
 QList<Okular::Annotation *> InkEngine::end()
@@ -465,14 +504,22 @@ QRect InkEraserEngine::dirtyRect() const
     return toPixels(m_dirty);
 }
 
+void InkEraserEngine::paintBelow(QPainter *painter, const QRect &clipRect)
+{
+    m_clean = m_active && !hidden() && m_background && m_background(painter, clipRect);
+}
+
 void InkEraserEngine::paintPoints(QPainter &painter)
 {
     const QRectF clip = painter.clipBoundingRect();
+    if (m_clean) {
+        paintPageInk(painter, m_page);
+    }
     for (const Target &target : std::as_const(m_targets)) {
         if (!target.bounds.intersects(clip)) {
             continue;
         }
-        if (target.external && !hidden()) {
+        if (target.external && !hidden() && !m_clean) {
             // for a moment the old ink is still in the page pixmap; translucent ink has to wait
             if (!target.touched || target.brush.opacity < 0.995) {
                 continue;
@@ -559,6 +606,7 @@ QList<Okular::Annotation *> InkEraserEngine::commit()
             repaint.brush = target.brush;
             repaint.lanes = target.lanes;
             repaint.renderSerial = lastSerial;
+            repaint.erased = true;
             if (!wasHidden) {
                 repaint.hiddenSerial = m_hiddenSerial;
                 if (target.touched && target.brush.opacity >= 0.995) {

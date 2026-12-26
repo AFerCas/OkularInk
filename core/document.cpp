@@ -1521,7 +1521,7 @@ void DocumentPrivate::sendGeneratorPixmapRequest()
 
         // If set elsewhere we already know we want it to be partial
         if (!request->partialUpdatesWanted()) {
-            request->setPartialUpdatesWanted(request->asynchronous() && !request->page()->hasPixmap(request->observer()));
+            request->setPartialUpdatesWanted(request->asynchronous() && !request->d->mWithoutInk && !request->page()->hasPixmap(request->observer()));
         }
 
         // we always have to unlock _before_ the generatePixmap() because
@@ -1618,6 +1618,9 @@ void DocumentPrivate::refreshPixmaps(int pageNumber)
 
     QList<Okular::PixmapRequest *> pixmapsToRequest;
     for (const auto &[key, value] : page->d->m_pixmaps.asKeyValueRange()) {
+        if (key == m_inkFreeObserver) { // OkularInk
+            continue;
+        }
         const QSize size = value.m_pixmap->size();
         PixmapRequest *p = new PixmapRequest(key, pageNumber, size.width(), size.height(), 1 /* dpr */, 1, PixmapRequest::Asynchronous);
         p->d->mForce = true;
@@ -1633,6 +1636,9 @@ void DocumentPrivate::refreshPixmaps(int pageNumber)
     }
 
     for (DocumentObserver *observer : std::as_const(m_observers)) {
+        if (observer == m_inkFreeObserver) { // OkularInk
+            continue;
+        }
         QList<Okular::PixmapRequest *> requestedPixmaps;
 
         TilesManager *tilesManager = page->d->tilesManager(observer);
@@ -2776,6 +2782,7 @@ void Document::removeObserver(DocumentObserver *pObserver)
             AllocatedPixmap *p = *aIt;
             if (p->observer == pObserver) {
                 aIt = d->m_allocatedPixmaps.erase(aIt);
+                d->m_allocatedPixmapsTotalMemory -= p->memory; // OkularInk
                 delete p;
             } else {
                 ++aIt;
@@ -2790,6 +2797,9 @@ void Document::removeObserver(DocumentObserver *pObserver)
 
         // remove observer entry from the set
         d->m_observers.remove(pObserver);
+        if (d->m_inkFreeObserver == pObserver) { // OkularInk
+            d->m_inkFreeObserver = nullptr;
+        }
     }
 }
 
@@ -3577,6 +3587,21 @@ quint64 Document::renderSerial() const
 quint64 Document::notifiedRenderSerial() const
 {
     return d->m_notifiedRenderSerial;
+}
+
+void Document::requestInkFreePixmap(DocumentObserver *observer, int page, QSize pixels, const NormalizedRect &visible)
+{
+    const Page *p = d->m_pagesVector.value(page, nullptr);
+    if (!p) {
+        return;
+    }
+    d->m_inkFreeObserver = observer;
+    // the priority of the page view: a higher one would cancel its renders
+    auto *request = new PixmapRequest(observer, page, pixels.width(), pixels.height(), 1 /* dpr */, 1, PixmapRequest::Asynchronous);
+    request->d->mWithoutInk = true;
+    request->setNormalizedRect(visible);
+    request->setTile(p->hasTilesManager(observer));
+    requestPixmaps({request});
 }
 
 bool Document::canRemovePageAnnotation(const Annotation *annotation) const

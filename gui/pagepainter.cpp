@@ -15,6 +15,7 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QRect>
+#include <QScopeGuard> // OkularInk
 #include <QTransform>
 #include <QVarLengthArray>
 
@@ -31,6 +32,7 @@
 #include "core/utils.h"
 #include "debug_ui.h"
 #include "guiutils.h"
+#include "pixelgrid.h" // OkularInk
 #include "settings.h"
 #include "settings_core.h"
 
@@ -57,11 +59,18 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
                                             int flags,
                                             int scaledWidth,
                                             int scaledHeight,
-                                            const QRect limits,
+                                            const QRect wantedLimits,
                                             const Okular::NormalizedRect &crop,
                                             Okular::NormalizedPoint *viewPortPoint)
 {
     const qreal dpr = destPainter->device()->devicePixelRatioF();
+
+    // OkularInk: every pixel of the page has the same place on the screen, whatever part of the page is painted
+    destPainter->save();
+    const auto restorePainter = qScopeGuard([destPainter] { destPainter->restore(); });
+    destPainter->setClipRect(wantedLimits, Qt::IntersectClip);
+    PixelGrid::snapOrigin(destPainter);
+    const QRect limits = PixelGrid::aligned(wantedLimits, dpr);
 
     /* Calculate the cropped geometry of the page */
     const QRect scaledCrop = crop.geometry(scaledWidth, scaledHeight);
@@ -75,7 +84,7 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
 
     const int dScaledWidth = ceil(scaledWidth * dpr);
     const int dScaledHeight = ceil(scaledHeight * dpr);
-    const QRect dLimits(QRectF(limits.x() * dpr, limits.y() * dpr, limits.width() * dpr, limits.height() * dpr).toAlignedRect());
+    const QRect dLimits = PixelGrid::toPixels(limits, dpr); // OkularInk
 
     QColor paperColor = Qt::white;
     QColor backgroundColor = paperColor;
@@ -237,21 +246,22 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
             for (const Okular::Tile &tile : tiles) {
                 const QRectF tileRect = tile.rect().geometryF(scaledWidth, scaledHeight).translated(-scaledCrop.topLeft());
                 const QRect dTileRect = tile.rect().geometry(dScaledWidth, dScaledHeight).translated(-dScaledCrop.topLeft());
-                const QRectF limitsInTile = QRectF(limits) & tileRect;
                 const QRect dLimitsInTile = dLimits & dTileRect;
 
-                if (!limitsInTile.isEmpty()) {
+                if (!dLimitsInTile.isEmpty()) { // OkularInk
                     QPixmap *tilePixmap = tile.pixmap();
 
                     if (tilePixmap->width() == dTileRect.width() && tilePixmap->height() == dTileRect.height()) {
-                        destPainter->drawPixmap(limitsInTile, *tilePixmap, dLimitsInTile.translated(-dTileRect.topLeft()));
+                        destPainter->drawPixmap(PixelGrid::fromPixels(dLimitsInTile, dpr), *tilePixmap, dLimitsInTile.translated(-dTileRect.topLeft()));
                     } else {
                         destPainter->drawPixmap(tileRect, *tilePixmap, tilePixmap->rect());
                     }
                 }
             }
         } else {
-            destPainter->drawPixmap(limits, pixmap.scaled(dScaledWidth, dScaledHeight), dLimitsInPixmap);
+            // OkularInk
+            const QRect dSource = dLimitsInPixmap & QRect(0, 0, dScaledWidth, dScaledHeight);
+            destPainter->drawPixmap(PixelGrid::fromPixels(dSource.translated(-dScaledCrop.topLeft()), dpr), pixmap.scaled(dScaledWidth, dScaledHeight), dSource);
         }
 
         // 4A.2. active painter is the one passed to this method
@@ -269,28 +279,29 @@ void PagePainter::paintCroppedPageOnPainter(QPainter *destPainter,
             const Okular::NormalizedRect normalizedLimits(limitsInPixmap, scaledWidth, scaledHeight);
             const QList<Okular::Tile> tiles = page->tilesAt(observer, normalizedLimits);
             for (const Okular::Tile &tile : tiles) {
-                const QRectF tileRect = tile.rect().geometryF(scaledWidth, scaledHeight).translated(-scaledCrop.topLeft());
                 const QRect dTileRect = tile.rect().geometry(dScaledWidth, dScaledHeight).translated(-dScaledCrop.topLeft());
-                const QRectF limitsInTile = QRectF(limits) & tileRect;
                 const QRect dLimitsInTile = dLimits & dTileRect;
 
-                if (!limitsInTile.isEmpty()) {
+                if (!dLimitsInTile.isEmpty()) { // OkularInk
+                    const QRectF target = PixelGrid::fromPixels(dLimitsInTile.translated(-dLimits.topLeft()), dpr);
                     QPixmap *tilePixmap = tile.pixmap();
 
                     if (tilePixmap->width() == dTileRect.width() && tilePixmap->height() == dTileRect.height()) {
-                        p.drawPixmap(limitsInTile.translated(-limits.topLeft()), *tilePixmap, dLimitsInTile.translated(-dTileRect.topLeft()));
+                        p.drawPixmap(target, *tilePixmap, dLimitsInTile.translated(-dTileRect.topLeft()));
                     } else {
                         const double xScale = tilePixmap->width() / (double)dTileRect.width();
                         const double yScale = tilePixmap->height() / (double)dTileRect.height();
                         const QTransform transform(xScale, 0, 0, yScale, 0, 0);
-                        p.drawPixmap(limitsInTile.translated(-limits.topLeft()), *tilePixmap, transform.mapRect(dLimitsInTile).translated(-transform.mapRect(dTileRect).topLeft()));
+                        p.drawPixmap(target, *tilePixmap, transform.mapRect(dLimitsInTile).translated(-transform.mapRect(dTileRect).topLeft()));
                     }
                 }
             }
         } else {
             // 4B.1. draw the page pixmap: normal or scaled
 
-            p.drawPixmap(QRectF(0, 0, limits.width(), limits.height()), pixmap.scaled(dScaledWidth, dScaledHeight), dLimitsInPixmap);
+            // OkularInk
+            const QRect dSource = dLimitsInPixmap & QRect(0, 0, dScaledWidth, dScaledHeight);
+            p.drawPixmap(PixelGrid::fromPixels(dSource.translated(-dLimitsInPixmap.topLeft()), dpr), pixmap.scaled(dScaledWidth, dScaledHeight), dSource);
         }
 
         p.end();

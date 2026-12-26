@@ -10,6 +10,7 @@
 #include <QSizeF>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 
 #include "annotationtools.h"
@@ -21,7 +22,10 @@ namespace Okular
 class Annotation;
 class Document;
 class InkAnnotation;
+class Page;
 }
+
+class QPainter;
 
 /** Ink that has to be painted over the page until a render shows its final state. */
 struct InkRepaint {
@@ -32,7 +36,17 @@ struct InkRepaint {
     Okular::NormalizedRect boundary; ///< to notice that it was moved
     Ink::Lanes cover; ///< old ink that is still in the page pixmap, painted white
     quint64 hiddenSerial = 0; ///< the page pixmap contains the old ink until a render after this one; 0: it does not
+    bool erased = false; ///< the eraser was at work on this page
 };
+
+/**
+ * Paints the page without its ink. The painter is at the top left of the uncropped page, in pixels.
+ * Returns false, and paints nothing, if there is no such picture yet.
+ */
+using InkBackground = std::function<bool(QPainter *painter, const QRect &clipRect)>;
+
+/** Paints the ink that is in the page pixmap, except what an eraser is working on. The painter is scaled to points. */
+void paintPageInk(QPainter &painter, const Okular::Page *page);
 
 /**
  * @short Common part of the ink tools: pen state, the eraser end of the pen, cursor.
@@ -54,6 +68,10 @@ public:
     QRect event(EventType type, Button button, Modifiers modifiers, double nX, double nY, double xScale, double yScale, const Okular::Page *page) override;
     void paint(QPainter *painter, double xScale, double yScale, const QRect &clipRect) override;
     QList<Okular::Annotation *> end() override;
+
+    void setBackground(const InkBackground &background);
+    /** True if the next stroke erases. */
+    bool erases() const;
 
     /** True between press and release. */
     bool busy() const;
@@ -77,6 +95,8 @@ protected:
     virtual bool finish(QPointF pos) = 0;
     /** Item-relative rectangle that needs repainting. */
     virtual QRect dirtyRect() const = 0;
+    /** Called before paintPoints(). The painter is not yet scaled. */
+    virtual void paintBelow(QPainter *painter, const QRect &clipRect);
     /** The painter is scaled to points. */
     virtual void paintPoints(QPainter &painter) = 0;
     virtual QList<Okular::Annotation *> commit();
@@ -87,6 +107,7 @@ protected:
     QRect toPixels(const QRectF &points) const;
 
     Okular::Document *m_document;
+    InkBackground m_background;
     const Okular::Page *m_page = nullptr;
     QSizeF m_pageSize; ///< of m_page, in points
     double m_xPixelsPerPoint = 1.0;
@@ -138,6 +159,7 @@ private:
  *
  * During a drag the ink of the page is hidden in the page pixmap and painted here, so that
  * the result is visible at once and whatever is below the ink stays as it is.
+ * Until that pixmap arrives the page is painted from a picture without ink (InkBackground).
  */
 class InkEraserEngine : public InkEngine
 {
@@ -153,6 +175,7 @@ protected:
     void move(QPointF pos) override;
     bool finish(QPointF pos) override;
     QRect dirtyRect() const override;
+    void paintBelow(QPainter *painter, const QRect &clipRect) override;
     void paintPoints(QPainter &painter) override;
     QList<Okular::Annotation *> commit() override;
     void clear() override;
@@ -176,6 +199,7 @@ private:
     QPointF m_last;
     QRectF m_dirty; ///< changed by the last event
     QList<Target> m_targets;
+    bool m_clean = false; ///< what is painted now is on a page without ink
     bool m_active = false; ///< annotations of the page are marked as being erased
     int m_pageNumber = -1;
     quint64 m_hiddenSerial = 0; ///< renders after this one do not show the ink

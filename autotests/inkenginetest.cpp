@@ -10,6 +10,7 @@
 #include "../core/annotations.h"
 #include "../core/document.h"
 #include "../core/page.h"
+#include "../gui/pixelgrid.h"
 #include "../part/inkengine.h"
 #include "../part/underlinealign.h"
 #include "../settings_core.h"
@@ -23,6 +24,8 @@ private Q_SLOTS:
     void testStroke();
     void testEraser_data();
     void testEraser();
+    void testPixelGrid_data();
+    void testPixelGrid();
     void testAlignUnderline_data();
     void testAlignUnderline();
 };
@@ -161,6 +164,52 @@ void InkEngineTest::testEraser()
     eraser.reset();
     QVERIFY(!(page->annotations().first()->flags() & Okular::Annotation::BeingMoved));
     document.closeDocument();
+}
+
+void InkEngineTest::testPixelGrid_data()
+{
+    QTest::addColumn<double>("dpr");
+    for (const double dpr : {1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25}) {
+        QTest::newRow(qPrintable(QString::number(dpr))) << dpr;
+    }
+}
+
+/** A repainted part of a page looks exactly as if everything had been painted. */
+void InkEngineTest::testPixelGrid()
+{
+    QFETCH(double, dpr);
+
+    const QSize size(120, 90);
+    QImage page(size * 3, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < page.height(); ++y) {
+        for (int x = 0; x < page.width(); ++x) {
+            page.setPixel(x, y, qRgb(x % 256, y % 256, (x * 7 + y * 13) % 256));
+        }
+    }
+    const auto paint = [&](QImage *screen, const QRect &wanted) {
+        QPainter painter(screen);
+        painter.translate(-7, -13); // scrolled
+        painter.setClipRect(wanted);
+        PixelGrid::snapOrigin(&painter);
+        const QRect limits = PixelGrid::aligned(wanted, dpr);
+        QVERIFY(limits.contains(wanted));
+        const QRect source = PixelGrid::toPixels(limits, dpr) & page.rect();
+        painter.drawImage(PixelGrid::fromPixels(source, dpr), page, source);
+    };
+    QImage whole(QSize(int(size.width() * dpr), int(size.height() * dpr)), QImage::Format_ARGB32_Premultiplied);
+    whole.fill(Qt::red);
+    whole.setDevicePixelRatio(dpr);
+    paint(&whole, QRect(0, 0, 200, 200));
+    // one page pixel is one screen pixel
+    QCOMPARE(qBlue(whole.pixel(51, 40)), (qRed(whole.pixel(51, 40)) * 7 + qGreen(whole.pixel(51, 40)) * 13) % 256);
+    QCOMPARE(qRed(whole.pixel(51, 40)) - qRed(whole.pixel(50, 40)), 1);
+
+    QImage parts = whole.copy();
+    parts.setDevicePixelRatio(dpr);
+    for (int i = 0; i < 60; ++i) {
+        paint(&parts, QRect(7 + i, 13 + (i * 5) % 17, 11 + i % 13, 9 + (i * 3) % 23));
+        QCOMPARE(parts, whole);
+    }
 }
 
 void InkEngineTest::testAlignUnderline_data()

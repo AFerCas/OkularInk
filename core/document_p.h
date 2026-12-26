@@ -116,6 +116,8 @@ public:
     // OkularInk: number of pixmap renders started, and that of the render observers are being told about
     quint64 m_renderSerial = 0;
     quint64 m_notifiedRenderSerial = 0;
+    // OkularInk: its pixmaps don't show ink, so they stay as they are when annotations change
+    DocumentObserver *m_inkFreeObserver = nullptr;
 
     // private methods
     bool updateMetadataXmlNameAndDocSize();
