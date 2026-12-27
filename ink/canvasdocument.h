@@ -191,10 +191,11 @@ public:
     static QRectF copiedRect(const QByteArray &data);
 
     void addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold = false);
-    void setText(int index, const QString &text, double fontSize, const QColor &color, bool bold = false);
+    /** Without a @p width the text keeps its own. */
+    void setText(int index, const QString &text, double fontSize, const QColor &color, bool bold = false, double width = 0);
     void setBold(const QList<int> &items, bool bold);
     static CanvasItem makeText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold);
-    CanvasItem changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold) const;
+    CanvasItem changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold, double width = 0) const;
     void setTextWidth(int index, double width);
     /** The font text is laid out with, before it is scaled to its size. */
     static QFont layoutFont(bool bold = false);

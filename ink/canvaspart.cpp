@@ -708,7 +708,8 @@ void CanvasPart::slotHelp()
                                   "<p><b>Shapes:</b> keep the pen still at the end of a stroke. A line, rectangle, triangle, ellipse or arrow becomes straight.</p>"
                                   "<p><b>Select:</b> draw around something with the lasso or tap it. Drag it to move it, a corner to change its size, "
                                   "the round arrow to turn it. Right click for more.</p>"
-                                  "<p><b>Text:</b> tap with the text tool, or tap a text to change it. A hyphen or star and a space begin a list. Ctrl+B is bold.</p>"
+                                  "<p><b>Text:</b> tap with the text tool, or tap a text to change it. A hyphen or star and a space begin a list. Ctrl+B is bold. "
+                                  "Drag the handle at the right edge to make a text wider or narrower, while typing or when it is selected.</p>"
                                   "<p><b>Insert Space:</b> drag up or down to make or remove room below a line.</p>"
                                   "<p>A note that has a file saves itself.</p>"),
                              i18n("Canvas Help"));
