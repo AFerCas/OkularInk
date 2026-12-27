@@ -137,6 +137,12 @@ public:
      */
     SaveResult save(const QString &path, bool overwrite, QString *error);
 
+    /**
+     * Saves the note and gives its file another name in the same folder, never that of an existing file.
+     * The note keeps the earlier name, see NoteLink::renamed().
+     */
+    SaveResult rename(const QString &fileName, QString *error);
+
     /** Like save() to the same file, but the work is done in another thread. Ends with backgroundSaved(). */
     void saveInBackground();
     /** The same for a copy somewhere else, which does not become the note's file. */

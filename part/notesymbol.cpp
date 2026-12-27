@@ -29,6 +29,22 @@ bool isLarge(const Okular::Annotation *annotation)
     return isSymbol(annotation) && annotation->subType() == Okular::Annotation::AText;
 }
 
+QString toolTip(const Okular::Annotation *annotation, const QString &documentPath)
+{
+    QString file;
+    const NoteLink::Status status = NoteLink::resolve(documentPath, annotation->contents(), &file);
+    // a name for people even if the note is not there
+    const QString name = NoteLink::title(status == NoteLink::Status::Ok ? file : annotation->contents().trimmed().section(QLatin1Char('\n'), -1).trimmed());
+    QString text = QStringLiteral("<qt><b>") + name.toHtmlEscaped() + QStringLiteral("</b><div style=\"font-size: 4px;\"><hr /></div>") + i18n("Handwritten note").toHtmlEscaped();
+    if (!annotation->author().isEmpty()) {
+        text += QStringLiteral("<br>") + i18n("Author: %1", annotation->author().toHtmlEscaped());
+    }
+    if (status == NoteLink::Status::Missing) {
+        text += QStringLiteral("<br>") + i18n("The note was not found.");
+    }
+    return text + QStringLiteral("</qt>");
+}
+
 Okular::StampAnnotation *create(const Okular::Page *page, const Okular::NormalizedPoint &topLeft, const QString &contents)
 {
     const QSizeF size = page->sizeInPoints();

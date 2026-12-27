@@ -24,6 +24,8 @@ namespace NoteSymbol
 bool isSymbol(const Okular::Annotation *annotation);
 /** Whether it is one of the large symbols of the first version. */
 bool isLarge(const Okular::Annotation *annotation);
+/** Its name now, even if the document still has an earlier one. @p documentPath is empty if it is not a local file. */
+QString toolTip(const Okular::Annotation *annotation, const QString &documentPath);
 /** @p topLeft is on the page as displayed; the symbol is kept completely on the page. */
 Okular::StampAnnotation *create(const Okular::Page *page, const Okular::NormalizedPoint &topLeft, const QString &contents);
 }

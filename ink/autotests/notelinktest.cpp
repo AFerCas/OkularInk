@@ -44,6 +44,51 @@ private Q_SLOTS:
         QCOMPARE(NoteLink::resolve(pdf, text, &file), Status::Missing);
     }
 
+    void renamedNote()
+    {
+        QTemporaryDir dir;
+        const QString pdf = dir.filePath(QStringLiteral("p.pdf"));
+        QString error;
+        const QString first = NoteLink::create(pdf, &error);
+        const QString text = NoteLink::contents(QStringLiteral("Handwritten note"), first);
+        const QString folder = dir.filePath(QStringLiteral("p notes"));
+        const auto path = [&folder](const char *name) { return folder + QLatin1Char('/') + QString::fromUtf8(name) + QLatin1String(".okink.json"); };
+
+        CanvasDocument note;
+        QVERIFY(note.load(dir.filePath(first), &error));
+        QVERIFY2(note.rename(QStringLiteral("Regles ARMA.okink.json"), &error) == CanvasDocument::SaveResult::Ok, qPrintable(error));
+        QCOMPARE(note.title(), QStringLiteral("Regles ARMA"));
+        QVERIFY(!QFile::exists(dir.filePath(first)));
+        QString file;
+        QCOMPARE(NoteLink::resolve(pdf, text, &file), Status::Ok);
+        QCOMPARE(file, path("Regles ARMA"));
+        // twice, also after it was closed and opened
+        CanvasDocument again;
+        QVERIFY(again.load(file, &error));
+        QCOMPARE(again.rename(QStringLiteral("Processos \u00e0.okink.json"), &error), CanvasDocument::SaveResult::Ok);
+        QCOMPARE(NoteLink::resolve(pdf, text, &file), Status::Ok);
+        QCOMPARE(file, folder + QStringLiteral("/Processos \u00e0.okink.json"));
+
+        // the next new note must not take over the symbol
+        const QString second = NoteLink::create(pdf, &error);
+        QCOMPARE(second, QStringLiteral("p notes/Note 2.okink.json"));
+        // never over another note
+        QCOMPARE(again.rename(QStringLiteral("Note 2.okink.json"), &error), CanvasDocument::SaveResult::Error);
+        QVERIFY(QFile::exists(dir.filePath(second)));
+        QCOMPARE(NoteLink::resolve(pdf, text, &file), Status::Ok);
+        QCOMPARE(again.title(), QStringLiteral("Processos \u00e0"));
+        // a copy does not take the symbol with it
+        QCOMPARE(again.save(path("A copy"), false, &error), CanvasDocument::SaveResult::Ok);
+        QCOMPARE(NoteLink::resolve(pdf, text, &file), Status::Ok);
+        QCOMPARE(file, folder + QStringLiteral("/Processos \u00e0.okink.json"));
+        // back to the first name
+        CanvasDocument back;
+        QVERIFY(back.load(file, &error));
+        QCOMPARE(back.rename(QStringLiteral("Note 1.okink.json"), &error), CanvasDocument::SaveResult::Ok);
+        QCOMPARE(NoteLink::resolve(pdf, text, &file), Status::Ok);
+        QCOMPARE(file, path("Note 1"));
+    }
+
     void cannotCreate()
     {
         QTemporaryDir dir;

@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE gui SYSTEM "kpartgui.dtd">
-<gui version="12" name="okular_shell" >
+<gui version="13" name="okular_shell" >
  <MenuBar>
   <Menu name="file" >
    <DefineGroup append="open_merge" name="file_open" />
@@ -8,6 +8,7 @@
    <DefineGroup append="print_merge" name="file_print" />
    <Action name="undo-close-tab" append="open_merge" />
    <Action name="show-file-twice" append="open_merge" />
+   <Action name="rename-note" append="save_merge" />
   </Menu>
   <!--Menu name="view" >
    <Action name="fullscreen" />

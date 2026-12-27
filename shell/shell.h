@@ -33,6 +33,7 @@
 class Sidebar;
 class KRecentFilesAction;
 class KToggleAction;
+class QLineEdit;
 class QSplitter;
 class QTabWidget;
 class QToolBar;
@@ -200,6 +201,9 @@ private:
     DropZone dropZoneAt(QPoint globalPos, const QTabWidget *source) const;
     void showDropZone(const DropZone &zone);
     bool tabBarEvent(QTabWidget *pane, QEvent *event);
+    void startRename(int tab);
+    void endRename(bool byEnter);
+    void watchPresses();
 
 private:
     void reloadAllXML();
@@ -231,6 +235,9 @@ private:
     Qt::ToolBarArea m_annotationToolBarArea = Qt::TopToolBarArea;
     int m_annotationToolBarHeight = 0;
     QAction *m_showTwiceAction = nullptr;
+    QAction *m_renameAction = nullptr;
+    QPointer<QLineEdit> m_renameEdit; ///< over the tab of the note that gets another name
+    QPointer<KParts::ReadWritePart> m_renamedPart;
     KToggleAction *m_openInTab;
     WelcomeScreen *m_welcomeScreen;
     QStackedWidget *m_centralStackedWidget;

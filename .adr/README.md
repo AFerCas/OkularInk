@@ -13,3 +13,4 @@ The earlier companion app has its own records in a separate repository (`C:\User
 | [0005](0005-link-handwritten-notes-from-a-pdf-by-relative-path.md) | Link a handwritten note from a PDF with an ordinary note annotation and a relative path | Proposed | 2026-12-24 |
 | [0006](0006-save-handwritten-notes-automatically.md) | Save handwritten notes automatically, but never over a file changed elsewhere | Proposed | 2026-12-24 |
 | [0007](0007-show-files-side-by-side-in-one-window.md) | Show files side by side as a row of equally wide views in one window | Proposed | 2026-12-27 |
+| [0008](0008-renamed-notes-remember-their-earlier-names.md) | Renamed notes remember their earlier file names, so links in PDFs keep working | Proposed | 2026-12-27 |

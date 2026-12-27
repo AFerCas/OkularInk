@@ -45,6 +45,7 @@
 #include <QDragMoveEvent>
 #include <QFileDialog>
 #include <QJsonArray>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMimeData>
 #include <QObject>
@@ -60,6 +61,7 @@
 #include "../interfaces/viewerinterface.h"
 #include "canvaspartfactory.h" // OkularInk
 #include "notedraft.h" // OkularInk
+#include "notelink.h" // OkularInk
 #include "toolbararrow.h" // OkularInk
 #include "kdocumentviewer.h"
 #include "shellutils.h"
@@ -300,6 +302,9 @@ Shell::Shell(const QString &serializedOptions)
         m_dropMark = new DropMark(m_centralStackedWidget);
         m_paneWatcher = new PaneWatcher(this);
         connect(m_paneWatcher, &PaneWatcher::pressed, this, [this](QWidget *widget) {
+            if (m_renameEdit && widget != m_renameEdit && widget->window() == this) {
+                endRename(false); // a pen, or a button of the toolbar, does not always take the focus
+            }
             for (const QTabWidget *pane : std::as_const(m_panes)) {
                 if (pane != m_activePane && pane->isAncestorOf(widget)) {
                     setActiveTab(firstTab(pane) + pane->currentIndex());
@@ -395,6 +400,24 @@ void Shell::keyPressEvent(QKeyEvent *e)
 
 bool Shell::eventFilter(QObject *obj, QEvent *event)
 {
+    // OkularInk
+    if (m_renameEdit && obj == m_renameEdit) {
+        if (event->type() == QEvent::FocusOut) {
+            const Qt::FocusReason reason = static_cast<QFocusEvent *>(event)->reason();
+            if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason) {
+                endRename(false);
+            }
+        } else if ((event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride) && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress) {
+                m_renameEdit->setText(QString()); // empty: keep the name
+                endRename(true);
+            }
+            return true;
+        }
+        return false;
+    }
+
     // OkularInk: at the left or right edge of a view, files get a view of their own
     const auto zoneOf = [this, obj](const QDropEvent *drop) {
         return obj == m_welcomeScreen ? DropZone() : dropZoneAt(static_cast<QWidget *>(obj)->mapToGlobal(drop->position().toPoint()), nullptr);
@@ -923,6 +946,13 @@ void Shell::setupActions()
     m_showTwiceAction->setEnabled(false);
     connect(m_showTwiceAction, &QAction::triggered, this, [this]() { showTwice(activeTab(), 1); });
 
+    m_renameAction = actionCollection()->addAction(QStringLiteral("rename-note"));
+    m_renameAction->setText(i18n("Rename Note"));
+    m_renameAction->setIcon(QIcon::fromTheme(QStringLiteral("edit-rename")));
+    m_renameAction->setEnabled(false);
+    actionCollection()->setDefaultShortcut(m_renameAction, QKeySequence(Qt::Key_F2));
+    connect(m_renameAction, &QAction::triggered, this, [this]() { startRename(activeTab()); });
+
     m_lockSidebarAction = actionCollection()->addAction(QStringLiteral("okular_lock_sidebar"));
     m_lockSidebarAction->setCheckable(true);
     m_lockSidebarAction->setIcon(QIcon::fromTheme(QStringLiteral("lock")));
@@ -1144,6 +1174,7 @@ QSize Shell::sizeHint() const
 
 bool Shell::queryClose()
 {
+    endRename(false); // OkularInk
     // OkularInk: whatever is answered below, and even if nobody answers, notes are safe
     for (const TabState &tab : std::as_const(m_tabs)) {
         if (tab.isNote) {
@@ -1204,6 +1235,9 @@ void Shell::setActiveTab(int tab)
     }
 
     // OkularInk
+    if (m_tabs[tab].part != m_renamedPart) {
+        endRename(false);
+    }
     QTabWidget *const pane = paneOf(tab);
     if (m_activePane != pane) {
         m_activePane = pane;
@@ -1277,10 +1311,12 @@ void Shell::setActiveTab(int tab)
     m_printAction->setEnabled(m_tabs[tab].printEnabled);
     m_closeAction->setEnabled(m_tabs[tab].closeEnabled);
     m_showTwiceAction->setEnabled(m_tabs[tab].closeEnabled && !m_tabs[tab].isNote); // OkularInk
+    m_renameAction->setEnabled(m_tabs[tab].isNote); // OkularInk
 }
 
 void Shell::closeTab(int tab)
 {
+    endRename(false); // OkularInk
     KParts::ReadWritePart *const part = m_tabs[tab].part;
     QUrl url = part->url();
     bool closeSuccess = part->closeUrl();
@@ -1618,7 +1654,12 @@ void Shell::removePane(QTabWidget *pane)
 void Shell::panesChanged()
 {
     m_splitter->setSizes(QList<int>(m_panes.size(), std::max(1, m_splitter->width() / static_cast<int>(m_panes.size()))));
-    if (m_panes.size() > 1) {
+    watchPresses();
+}
+
+void Shell::watchPresses()
+{
+    if (m_panes.size() > 1 || m_renameEdit) {
         qApp->installEventFilter(m_paneWatcher);
     } else {
         qApp->removeEventFilter(m_paneWatcher);
@@ -1627,6 +1668,7 @@ void Shell::panesChanged()
 
 void Shell::moveTab(int tab, QTabWidget *target)
 {
+    endRename(false);
     QTabWidget *const source = paneOf(tab);
     KParts::ReadWritePart *const part = m_tabs[tab].part;
     if (source != target) {
@@ -1803,6 +1845,16 @@ bool Shell::tabBarEvent(QTabWidget *pane, QEvent *event)
         m_pressedTab = mouse->button() == Qt::LeftButton && index >= 0 ? m_tabs[firstTab(pane) + index].part : nullptr;
         return false;
     }
+    case QEvent::MouseButtonDblClick: {
+        const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+        const int index = bar->tabAt(mouse->position().toPoint());
+        m_pressedTab = nullptr;
+        if (mouse->button() != Qt::LeftButton || index < 0 || !m_tabs[firstTab(pane) + index].isNote) {
+            return false;
+        }
+        startRename(firstTab(pane) + index);
+        return true;
+    }
     case QEvent::MouseMove: {
         const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
         if (!m_pressedTab || m_endingTabMove) {
@@ -1871,6 +1923,81 @@ bool Shell::tabBarEvent(QTabWidget *pane, QEvent *event)
         return false;
     default:
         return false;
+    }
+}
+
+// The name is typed right on the tab
+void Shell::startRename(int tab)
+{
+    if (!m_tabs[tab].isNote || m_centralStackedWidget->currentWidget() == m_welcomeScreen) {
+        return;
+    }
+    endRename(false); // another one
+    setActiveTab(tab);
+    QTabWidget *const pane = paneOf(tab);
+    const QTabBar *const bar = pane->tabBar();
+    m_renamedPart = m_tabs[tab].part;
+    m_renameEdit = new QLineEdit(NoteLink::title(m_renamedPart->url().fileName()), pane);
+    m_renameEdit->setPlaceholderText(i18n("Name of the note"));
+    QRect place(0, 0, 300, 0);
+    if (bar->isVisible()) {
+        const QRect rect = bar->tabRect(tabInPane(tab));
+        place = QRect(bar->mapTo(pane, rect.topLeft()), QSize(std::max(rect.width(), 240), rect.height()));
+    }
+    place.setHeight(std::max(place.height(), m_renameEdit->sizeHint().height()));
+    place.setWidth(std::min(place.width(), pane->width()));
+    place.moveLeft(std::clamp(place.left(), 0, pane->width() - place.width()));
+    m_renameEdit->setGeometry(place);
+    m_renameEdit->selectAll();
+    m_renameEdit->show();
+    m_renameEdit->raise();
+    m_renameEdit->setFocus();
+    m_renameEdit->installEventFilter(this);
+    watchPresses();
+    connect(m_renameEdit, &QLineEdit::returnPressed, this, [this]() { endRename(true); });
+}
+
+void Shell::endRename(bool byEnter)
+{
+    QLineEdit *const edit = m_renameEdit;
+    if (!edit) {
+        return;
+    }
+    m_renameEdit = nullptr; // hiding it and messages take the focus away as well
+    watchPresses();
+    const QString name = edit->text().trimmed();
+    KParts::ReadWritePart *const part = m_renamedPart;
+    const bool open = part && findTabIndex(part) >= 0;
+    QString error;
+    if (open && !name.isEmpty()) {
+        const QUrl before = part->url();
+        QMetaObject::invokeMethod(part, "renameNote", Q_RETURN_ARG(QString, error), Q_ARG(QString, name));
+        if (error.isEmpty() && part->url() != before) {
+            if (!before.isEmpty()) {
+                m_recent->removeUrl(before);
+            }
+            m_recent->addUrl(part->url());
+            saveRecents();
+        }
+    }
+    if (!error.isEmpty() && byEnter) {
+        const QPointer<QLineEdit> guard = edit;
+        KMessageBox::error(this, error);
+        if (guard) { // type another one
+            m_renameEdit = guard;
+            watchPresses();
+            guard->setFocus();
+            guard->selectAll();
+        }
+        return;
+    }
+    edit->hide();
+    edit->deleteLater();
+    if (byEnter && open) {
+        part->widget()->setFocus();
+    }
+    if (!error.isEmpty()) {
+        QTimer::singleShot(0, this, [this, error]() { KMessageBox::error(this, error); }); // the pen is already somewhere else
     }
 }
 

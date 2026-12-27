@@ -233,7 +233,10 @@ void MouseAnnotation::routeTooltipEvent(const QHelpEvent *helpEvent)
         /* content area to viewport */
         boundingRect.translate(-m_pageView->contentAreaPosition());
 
-        const QString tip = GuiUtils::prettyToolTip(m_mouseOverAnnotation.annotation);
+        // OkularInk: a handwritten note shows its name
+        const QUrl document = m_document->currentDocument();
+        const QString tip = NoteSymbol::isSymbol(m_mouseOverAnnotation.annotation) ? NoteSymbol::toolTip(m_mouseOverAnnotation.annotation, document.isLocalFile() ? document.toLocalFile() : QString())
+                                                                                   : GuiUtils::prettyToolTip(m_mouseOverAnnotation.annotation);
         QToolTip::showText(helpEvent->globalPos(), tip, m_pageView->viewport(), boundingRect);
     }
 }

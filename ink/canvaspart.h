@@ -68,6 +68,8 @@ public:
     Q_INVOKABLE void saveOpenWork();
     /** Continues a note that an earlier run left in @p path (see NoteDraft). */
     Q_INVOKABLE bool openDraft(const QString &path);
+    /** Another name for the file, or a first one in the notes folder. Returns why not, or an empty string. */
+    Q_INVOKABLE QString renameNote(const QString &name);
     /** For tests; milliseconds. */
     Q_INVOKABLE void setAutosaveTimes(int delay, int maximum);
 
@@ -123,6 +125,7 @@ private:
     bool autosaved(CanvasDocument::SaveResult result, const QString &error);
     void setProblem(const QString &problem);
     bool write(const QString &path, bool overwrite);
+    void savedAs(const QString &path);
     bool saveWithDialog();
     /** Only over the version this note was read from or written to. False if it is still unsaved. */
     bool autosave();

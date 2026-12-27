@@ -3,6 +3,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "canvasdocument.h"
+#include "notelink.h"
 
 #include <KLocalizedString>
 
@@ -712,8 +713,13 @@ CanvasDocument::SaveResult CanvasDocument::save(const QString &path, bool overwr
             m_title.chop(11);
         }
     }
+    const QJsonObject raw = m_raw;
+    if (!m_path.isEmpty() && absolute != m_path) {
+        m_raw.remove(QLatin1String("formerNames")); // symbols in documents belong to the original, not to a copy
+    }
     const Outcome outcome = writeNote(note(), absolute, overwrite, absolute == m_path ? m_diskHash : QByteArray());
     if (outcome.result != SaveResult::Ok) {
+        m_raw = raw;
         *error = outcome.error;
         return outcome.result;
     }
@@ -729,6 +735,45 @@ CanvasDocument::SaveResult CanvasDocument::save(const QString &path, bool overwr
     } else {
         m_undo->setClean();
     }
+    return SaveResult::Ok;
+}
+
+CanvasDocument::SaveResult CanvasDocument::rename(const QString &fileName, QString *error)
+{
+    finishSaving();
+    const QFileInfo old(m_path);
+    const QJsonObject raw = m_raw;
+    const QString title = m_title;
+    QJsonArray names;
+    const QJsonArray before = m_raw.value(QLatin1String("formerNames")).toArray();
+    for (const QJsonValue &name : before) {
+        const QString text = name.toString();
+        if (text.compare(fileName, Qt::CaseInsensitive) != 0 && text.compare(old.fileName(), Qt::CaseInsensitive) != 0) {
+            names.append(name);
+        }
+    }
+    names.append(old.fileName());
+    m_raw.insert(QStringLiteral("formerNames"), names);
+    m_title = NoteLink::title(fileName);
+    m_raw.insert(QStringLiteral("title"), m_title);
+    const SaveResult saved = save(m_path, false, error);
+    if (saved != SaveResult::Ok) {
+        m_raw = raw;
+        m_title = title;
+        return saved;
+    }
+    // written first, so that the symbols find the note whenever this is interrupted
+    const QString path = old.absoluteDir().absoluteFilePath(fileName);
+    QFile file(m_path);
+    if (!file.rename(path)) {
+        *error = file.errorString();
+        m_raw = raw;
+        m_title = title;
+        QString ignored;
+        save(m_path, false, &ignored);
+        return SaveResult::Error;
+    }
+    m_path = path;
     return SaveResult::Ok;
 }
 

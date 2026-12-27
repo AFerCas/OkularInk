@@ -7,6 +7,7 @@
 #include "canvasdocument.h"
 #include "canvaspartfactory.h"
 #include "canvasview.h"
+#include "notelink.h"
 
 #include <KActionCollection>
 #include <KActionMenu>
@@ -36,6 +37,7 @@
 #include <QPainterPath>
 #include <QPalette>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QToolButton>
 #include <QUndoStack>
@@ -926,16 +928,7 @@ bool CanvasPart::write(const QString &path, bool overwrite)
     bool missing = false;
     switch (m_document->save(path, overwrite, &error)) {
     case CanvasDocument::SaveResult::Ok:
-        setUrl(QUrl::fromLocalFile(path));
-        setLocalFilePath(path);
-        m_draft.remove();
-        m_autosaveBlocked = false;
-        m_failures = 0;
-        m_autosaveTimer.stop();
-        m_unsavedSince.invalidate();
-        setProblem(QString());
-        updateModified();
-        updateCaption();
+        savedAs(path);
         return true;
     case CanvasDocument::SaveResult::Error:
         KMessageBox::error(widget(), i18n("Could not save %1: %2", path, error));
@@ -961,6 +954,70 @@ bool CanvasPart::write(const QString &path, bool overwrite)
     default:
         return false;
     }
+}
+
+void CanvasPart::savedAs(const QString &path)
+{
+    setUrl(QUrl::fromLocalFile(path));
+    setLocalFilePath(path);
+    m_draft.remove();
+    m_autosaveBlocked = false;
+    m_failures = 0;
+    m_autosaveTimer.stop();
+    m_unsavedSince.invalidate();
+    updateModified();
+    setProblem(QString());
+    updateCaption();
+}
+
+QString CanvasPart::renameNote(const QString &name)
+{
+    const QString title = NoteLink::title(name.trimmed()).trimmed();
+    static const QRegularExpression forbidden(QStringLiteral(R"([\\/:*?"<>|\x00-\x1f])"));
+    static const QRegularExpression reserved(QStringLiteral(R"(^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$)"), QRegularExpression::CaseInsensitiveOption);
+    if (title.isEmpty()) {
+        return i18n("Please enter a name.");
+    }
+    // the title of what was typed: a "/" must not become a folder
+    if (name.contains(forbidden)) {
+        return i18n("A name cannot contain any of these characters: %1", QStringLiteral("\\ / : * ? \" < > |"));
+    }
+    if (title.contains(reserved)) {
+        return i18n("Windows does not allow the name \"%1\".", title);
+    }
+
+    m_view->finishInteraction();
+    const QString fileName = title + QLatin1String(".okink.json");
+    const QString old = localFilePath();
+    const QString folder = old.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QLatin1String("/OkularInk") : QFileInfo(old).absolutePath();
+    const QString path = folder + QLatin1Char('/') + fileName;
+    if (path == old) {
+        return QString();
+    }
+    // the same file if only capital letters change
+    if (QFileInfo::exists(path) && (old.isEmpty() || QFileInfo(path) != QFileInfo(old))) {
+        return i18n("There is already a note called \"%1\".", title);
+    }
+    const QString other = NoteLink::renamed(folder, fileName);
+    if (!other.isEmpty() && (old.isEmpty() || QFileInfo(other) != QFileInfo(old))) {
+        return i18n("\"%1\" was called \"%2\" before, and a symbol in a document may still lead to it by that name. Please choose another one.", NoteLink::title(other), title);
+    }
+
+    QString error;
+    if (old.isEmpty()) {
+        QDir().mkpath(folder);
+    }
+    switch (old.isEmpty() ? m_document->save(path, false, &error) : m_document->rename(fileName, &error)) {
+    case CanvasDocument::SaveResult::Ok:
+        savedAs(path);
+        return QString();
+    case CanvasDocument::SaveResult::Conflict:
+    case CanvasDocument::SaveResult::Missing:
+        return i18n("This note was changed, moved or deleted by another program. Press Ctrl+S first to decide what to keep.");
+    case CanvasDocument::SaveResult::Error:
+        break;
+    }
+    return i18n("Could not rename the note: %1", error);
 }
 
 void CanvasPart::updateModified()

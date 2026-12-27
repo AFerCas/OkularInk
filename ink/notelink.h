@@ -11,7 +11,7 @@
  * A handwritten note that belongs to a place in a document.
  *
  * In the document it is an ordinary note annotation. The last line of its text is the path of the note
- * file, relative to the folder of the document and with forward slashes.
+ * file when it was made, relative to the folder of the document and with forward slashes.
  */
 namespace NoteLink
 {
@@ -32,6 +32,15 @@ Status resolve(const QString &documentPath, const QString &contents, QString *fi
  * Returns the relative path, or an empty string and the reason in @p error.
  */
 QString create(const QString &documentPath, QString *error);
+
+/** The name of a note as people see it: the file name without ".okink.json". */
+QString title(const QString &path);
+
+/**
+ * The note in @p folder that was called @p fileName before OkularInk renamed it, or an empty string. Every note
+ * keeps its earlier file names ("formerNames"), so symbols in documents still find it.
+ */
+QString renamed(const QString &folder, const QString &fileName);
 }
 
 #endif

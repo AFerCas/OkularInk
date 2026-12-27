@@ -6,7 +6,9 @@
 
 #include <QDir>
 #include <QFile>
+#include <QDateTime>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -52,16 +54,65 @@ Status resolve(const QString &documentPath, const QString &contents, QString *fi
     }
 
     const QDir folder = QFileInfo(documentPath).absoluteDir();
-    const QFileInfo target(folder.absoluteFilePath(clean));
+    QFileInfo target(folder.absoluteFilePath(clean));
     *file = target.absoluteFilePath();
     if (!target.isFile()) {
-        return Status::Missing;
+        const QString now = renamed(target.absolutePath(), target.fileName());
+        if (now.isEmpty()) {
+            return Status::Missing;
+        }
+        target = QFileInfo(now);
+        *file = now;
     }
     QString root = folder.canonicalPath();
     if (!root.endsWith(QLatin1Char('/'))) {
         root += QLatin1Char('/');
     }
     return target.canonicalFilePath().startsWith(root) ? Status::Ok : Status::Unsafe;
+}
+
+QString title(const QString &path)
+{
+    QString name = QFileInfo(path).fileName();
+    if (name.endsWith(QLatin1String(".okink.json"), Qt::CaseInsensitive)) {
+        name.chop(11);
+    }
+    return name;
+}
+
+static QStringList formerNames(const QFileInfo &note)
+{
+    struct Known {
+        QDateTime modified;
+        qint64 size;
+        QStringList names;
+    };
+    static QHash<QString, Known> cache; // notes with pictures are large, and this runs while the mouse rests on a symbol
+    const auto known = cache.constFind(note.absoluteFilePath());
+    if (known != cache.cend() && known->modified == note.lastModified() && known->size == note.size()) {
+        return known->names;
+    }
+    QStringList names;
+    QFile file(note.absoluteFilePath());
+    if (file.open(QIODevice::ReadOnly)) {
+        const QJsonArray array = QJsonDocument::fromJson(file.readAll()).object().value(QLatin1String("formerNames")).toArray();
+        for (const QJsonValue &name : array) {
+            names.append(name.toString());
+        }
+    }
+    cache.insert(note.absoluteFilePath(), {note.lastModified(), note.size(), names});
+    return names;
+}
+
+QString renamed(const QString &folder, const QString &fileName)
+{
+    const QFileInfoList notes = QDir(folder).entryInfoList({QStringLiteral("*.okink.json")}, QDir::Files, QDir::Name);
+    for (const QFileInfo &note : notes) {
+        if (formerNames(note).contains(fileName, Qt::CaseInsensitive)) {
+            return note.absoluteFilePath();
+        }
+    }
+    return QString();
 }
 
 QString create(const QString &documentPath, QString *error)
@@ -77,6 +128,9 @@ QString create(const QString &documentPath, QString *error)
     for (int number = 1;; ++number) {
         const QString title = QStringLiteral("Note %1").arg(number);
         const QString name = title + QLatin1String(".okink.json");
+        if (!renamed(folder.absolutePath(), name).isEmpty()) {
+            continue; // the symbol of the renamed note would lead to this one
+        }
         QFile file(folder.absoluteFilePath(name));
         if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             if (file.exists()) {

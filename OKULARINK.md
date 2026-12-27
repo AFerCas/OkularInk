@@ -25,6 +25,13 @@ moved. A note without a file goes to `<local app data>/unsaved-notes` (`NoteDraf
 Text that is still being typed is saved too (`CanvasDocument::setOpenText`), without an undo step.
 A note has no side panel; `Shell` remembers whether the other tabs had one. New notes are saved in `Documents/OkularInk`. Every change goes through one `QUndoCommand` of `CanvasDocument`.
 
+### Names and links
+F2 or a double click on the tab renames the file of a note (`Shell::startRename`, `CanvasPart::renameNote`, `CanvasDocument::rename`).
+A symbol in a PDF keeps the path from when the note was made. So the note remembers its earlier file names in `"formerNames":["Note 1.okink.json"]`,
+and `NoteLink::resolve` looks for them in the folder of the link when the file itself is missing. The PDF is never changed for a new name.
+An earlier name is not given to another note while the first one has it, also not to new ones. A copy made with "Save As" has no earlier names.
+Resting the mouse on a symbol shows the present name (`NoteSymbol::toolTip`).
+
 ## Views side by side
 `Shell` holds one or more tab widgets in a `QSplitter` (`m_panes`, left to right); `m_tabs` holds the tabs of all of them in that order.
 `activeTab()` is the current tab of the view touched last; menus, tools and the sidebar are its own. Reasons in `.adr/0007`.

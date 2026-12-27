@@ -19,6 +19,7 @@
 #include <QDBusConnectionInterface>
 #endif // HAVE_DBUS
 #include <QAbstractScrollArea> // OkularInk
+#include <QLineEdit> // OkularInk
 #include <QMimeData> // OkularInk
 #include <QMouseEvent> // OkularInk
 #include <QPrintDialog>
@@ -117,6 +118,7 @@ private Q_SLOTS:
     void testNoteTabs(); // OkularInk
     void testSideBySide(); // OkularInk
     void testSameFileTwice(); // OkularInk
+    void testRenameNote(); // OkularInk
     void testSessionRestore_data();
     void testSessionRestore();
     void testOpenInvalidFiles_data();
@@ -819,6 +821,103 @@ void MainShellTest::testSameFileTwice()
     QVERIFY(!first->isModified());
     QTRY_COMPARE_WITH_TIMEOUT(partDocument(second)->page(0)->annotations().size(), 1, 10000);
     QVERIFY(!second->isModified());
+}
+
+// OkularInk: F2 or a double click on the tab
+void MainShellTest::testRenameNote()
+{
+    QTemporaryDir dir;
+    const auto path = [&dir](const QString &name) { return dir.filePath(name + QStringLiteral(".okink.json")); };
+    for (const QString &name : {QStringLiteral("Note 1"), QStringLiteral("Other")}) {
+        QFile file(path(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"version":1,"strokes":[],"items":[]})");
+    }
+    Okular::Settings::self()->setShellOpenFileInTabs(true);
+    const QString options = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+    QCOMPARE(Okular::main({QStringLiteral(KDESRCDIR "data/file1.pdf")}, options), Okular::Success);
+    Shell *shell = findShell();
+    QVERIFY(shell);
+    QVERIFY(QTest::qWaitForWindowExposed(shell));
+    QVERIFY(!shell->m_renameAction->isEnabled());
+    shell->openUrl(QUrl::fromLocalFile(path(QStringLiteral("Note 1"))));
+    QVERIFY(shell->m_renameAction->isEnabled());
+    QCOMPARE(shell->m_renameAction->shortcut(), QKeySequence(Qt::Key_F2));
+    KParts::ReadWritePart *const part = shell->m_tabs[1].part;
+    QTabBar *bar = shell->m_tabWidget->tabBar();
+
+    // F2, with something drawn that is not saved yet
+    QTest::mouseClick(part->widget(), Qt::LeftButton, {}, QPoint(100, 100));
+    QVERIFY(part->isModified());
+    shell->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(shell));
+    QTest::keyClick(part->widget(), Qt::Key_F2);
+    QVERIFY(shell->m_renameEdit);
+    QCOMPARE(shell->m_renameEdit->text(), QStringLiteral("Note 1"));
+    QTest::keyClicks(shell->m_renameEdit, QStringLiteral("Rules"));
+    QTest::keyClick(shell->m_renameEdit, Qt::Key_Return);
+    QVERIFY(!shell->m_renameEdit);
+    QCOMPARE(part->url(), QUrl::fromLocalFile(path(QStringLiteral("Rules"))));
+    QVERIFY(QFile::exists(path(QStringLiteral("Rules"))));
+    QVERIFY(!QFile::exists(path(QStringLiteral("Note 1"))));
+    QCOMPARE(bar->tabText(1), QStringLiteral("Rules.okink.json"));
+    QVERIFY(!part->isModified());
+
+    // it goes on saving into the renamed file
+    QMetaObject::invokeMethod(part, "setAutosaveTimes", Q_ARG(int, 50), Q_ARG(int, 100));
+    QTest::mouseClick(part->widget(), Qt::LeftButton, {}, QPoint(200, 200));
+    QVERIFY(part->isModified());
+    QTRY_VERIFY(!part->isModified());
+    QVERIFY(!QFile::exists(path(QStringLiteral("Note 1"))));
+
+    // double click, and Escape changes nothing
+    const auto doubleClick = [bar](int index) {
+        const QPoint pos = bar->tabRect(index).center();
+        QTest::mouseClick(bar, Qt::LeftButton, {}, pos);
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, pos);
+    };
+    doubleClick(0);
+    QVERIFY(!shell->m_renameEdit); // a document
+    doubleClick(1);
+    QVERIFY(shell->m_renameEdit);
+    QVERIFY(shell->m_renameEdit->isVisible());
+    QTest::keyClicks(shell->m_renameEdit, QStringLiteral("Nothing"));
+    QTest::keyClick(shell->m_renameEdit, Qt::Key_Escape);
+    QVERIFY(!shell->m_renameEdit);
+    QVERIFY(QFile::exists(path(QStringLiteral("Rules"))));
+
+    // names that are not possible
+    for (const QString &name : {QStringLiteral("Other"), QStringLiteral("a/b"), QStringLiteral("what?"), QStringLiteral("nul"), QStringLiteral(" ")}) {
+        QString error;
+        QMetaObject::invokeMethod(part, "renameNote", Q_RETURN_ARG(QString, error), Q_ARG(QString, name));
+        QVERIFY2(!error.isEmpty(), qPrintable(name));
+    }
+    QCOMPARE(part->url(), QUrl::fromLocalFile(path(QStringLiteral("Rules"))));
+
+    // going on writing takes the name as it is
+    doubleClick(1);
+    QTest::keyClicks(shell->m_renameEdit, QStringLiteral("Rules 2"));
+    part->widget()->setFocus();
+    QVERIFY(!shell->m_renameEdit);
+    QVERIFY(QFile::exists(path(QStringLiteral("Rules 2"))));
+
+    // a pen does not take the focus; the stroke it begins is kept
+    doubleClick(1);
+    QTest::keyClicks(shell->m_renameEdit, QStringLiteral("Rules 3"));
+    part->widget()->setFocusPolicy(Qt::NoFocus);
+    QTest::mouseClick(part->widget(), Qt::LeftButton, {}, QPoint(300, 200));
+    QVERIFY(!shell->m_renameEdit);
+    QVERIFY(QFile::exists(path(QStringLiteral("Rules 3"))));
+    QVERIFY(part->isModified());
+
+    // closing the tab ends it too
+    doubleClick(1);
+    QTest::keyClicks(shell->m_renameEdit, QStringLiteral("Rules 4"));
+    shell->closeTab(1);
+    QVERIFY(!shell->m_renameEdit);
+    QVERIFY(QFile::exists(path(QStringLiteral("Rules 4"))));
+    QCOMPARE(shell->m_tabs.size(), 1);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 void MainShellTest::testSessionRestore_data()
