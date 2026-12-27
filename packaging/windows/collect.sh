@@ -78,6 +78,10 @@ for c in printsupport generic multimedia texttospeech; do copy_plugins "$c" opti
 mkdir -p "$BIN/plugins/kf6/sonnet"
 cp "$SYS_PLUGINS/kf6/sonnet/sonnet_ispellchecker.dll" "$BIN/plugins/kf6/sonnet/"
 
+# "Search for ... with" in the right-click menu: without these two there is no such entry
+mkdir -p "$BIN/plugins/kf6/urifilters"
+cp "$SYS_PLUGINS/kf6/urifilters/kuriikwsfilter.dll" "$SYS_PLUGINS/kf6/urifilters/kurisearchfilter.dll" "$BIN/plugins/kf6/urifilters/"
+
 # recolours the icons, without it they are black in dark mode; KIconTheme::initTheme() looks for it next to the exe
 mkdir -p "$BIN/kiconthemes6/iconengines"
 cp "$SYS_PLUGINS/kiconthemes6/iconengines/KIconEnginePlugin.dll" "$BIN/kiconthemes6/iconengines/"
