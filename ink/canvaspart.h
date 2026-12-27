@@ -112,6 +112,7 @@ private:
     void applyColor(const QColor &color);
     void applyEraser();
     void updateTools();
+    void updateMarkdown();
     void rebuildWidthMenu();
     void updateColorIcon();
     void applyBold(bool bold);
@@ -145,6 +146,8 @@ private:
     bool m_eraseWhole = false;
     bool m_textBold = false;
     QAction *m_boldAction = nullptr;
+    QAction *m_markdownAction = nullptr;
+    QAction *m_codeAction = nullptr;
     QTimer m_autosaveTimer;
     int m_autosaveDelay = 4000; ///< after the last change
     int m_autosaveMaximum = 30000; ///< after the first one, if there is no pause

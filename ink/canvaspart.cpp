@@ -214,6 +214,28 @@ void CanvasPart::setupActions()
     m_boldAction->setPriority(QAction::LowPriority);
     ac->setDefaultShortcut(m_boldAction, QKeySequence(Qt::CTRL | Qt::Key_B));
     connect(m_boldAction, &QAction::triggered, this, &CanvasPart::applyBold);
+    m_markdownAction = ac->addAction(QStringLiteral("canvas_markdown"));
+    m_markdownAction->setText(i18n("Markdown"));
+    m_markdownAction->setToolTip(i18n("Show # headings, **bold**, *italic* and lists of this text as Markdown"));
+    m_markdownAction->setIcon(themeIcon("text-markdown", "text-x-generic"));
+    m_markdownAction->setCheckable(true);
+    m_markdownAction->setPriority(QAction::LowPriority);
+    ac->setDefaultShortcut(m_markdownAction, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
+    connect(m_markdownAction, &QAction::triggered, this, [this](bool on) {
+        const bool forNew = !m_view->selectionHasText() && !m_view->isTyping();
+        m_view->setMarkdown(on);
+        if (forNew) {
+            settings().writeEntry("Text Markdown", on);
+        }
+    });
+    m_codeAction = ac->addAction(QStringLiteral("canvas_code"));
+    m_codeAction->setText(i18n("Code Block"));
+    m_codeAction->setToolTip(i18n("Make the text, or its selected lines, a code block"));
+    m_codeAction->setIcon(themeIcon("format-text-code", "code-context"));
+    m_codeAction->setPriority(QAction::LowPriority);
+    ac->setDefaultShortcut(m_codeAction, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K));
+    connect(m_codeAction, &QAction::triggered, m_view, &CanvasView::toggleCodeBlock);
+    connect(m_view, &CanvasView::markdownChanged, this, [this]() { updateMarkdown(); });
     QAction *help = ac->addAction(QStringLiteral("canvas_help"));
     help->setText(i18n("Canvas Help"));
     help->setIcon(QIcon::fromTheme(QStringLiteral("help-hint")));
@@ -427,6 +449,8 @@ void CanvasPart::setupActions()
    <Action name="canvas_duplicate"/>
    <Action name="canvas_delete"/>
    <Action name="canvas_bold"/>
+   <Action name="canvas_markdown"/>
+   <Action name="canvas_code"/>
    <Action name="edit_select_all"/>
    <Separator/>
    <Action name="canvas_insert_image"/>
@@ -468,6 +492,7 @@ void CanvasPart::setupActions()
   <Action name="canvas_color"/>
   <Action name="canvas_width"/>
   <Action name="canvas_bold"/>
+  <Action name="canvas_code"/>
   <Separator/>
   <Action name="canvas_background"/>
   <Action name="canvas_insert"/>
@@ -532,6 +557,8 @@ void CanvasPart::slotMenu(QPoint globalPos, QPointF pos)
         menu.addAction(ac->action(QStringLiteral("canvas_thinner")));
         menu.addAction(ac->action(QStringLiteral("canvas_thicker")));
         menu.addAction(m_boldAction);
+        menu.addAction(m_codeAction);
+        menu.addAction(m_markdownAction);
     }
     menu.addSeparator();
     menu.addAction(ac->action(QStringLiteral("edit_select_all")));
@@ -562,6 +589,7 @@ void CanvasPart::loadSettings()
     m_document->setDefaultPaper(group.readEntry("Background", QStringLiteral("plain")), QColor::fromString(group.readEntry("Paper Color", group.readEntry("Black Paper", false) ? QStringLiteral("#000000") : QStringLiteral("#ffffff"))));
     m_view->setBrush(m_brushes.at(static_cast<int>(m_tool)));
     m_view->setTextStyle(m_textSize, m_textColor, m_textBold);
+    m_view->setNewMarkdown(group.readEntry("Text Markdown", true));
     applyEraser();
     updateTools();
 }
@@ -655,6 +683,7 @@ void CanvasPart::updateTools()
     const bool text = m_view->mode() == CanvasView::Mode::Text;
     m_boldAction->setVisible(selected ? m_view->selectionHasText() : text);
     m_boldAction->setChecked(selected ? m_view->isSelectionBold() : m_textBold);
+    updateMarkdown();
     const QColor current = text ? m_textColor : m_brushes.at(static_cast<int>(m_tool)).color;
     const QList<QAction *> colors = m_colorGroup->actions();
     for (QAction *action : colors) {
@@ -664,6 +693,17 @@ void CanvasPart::updateTools()
     }
     m_colorAction->setIcon(QIcon::fromTheme(QStringLiteral("color-picker"), QIcon::fromTheme(QStringLiteral("color-management"))));
     rebuildWidthMenu();
+}
+
+void CanvasPart::updateMarkdown()
+{
+    const bool typing = m_view->isTyping();
+    const bool selected = m_view->selectionHasText();
+    const bool text = m_view->mode() == CanvasView::Mode::Text;
+    m_markdownAction->setVisible(selected || (text && !m_view->hasSelection()));
+    m_markdownAction->setChecked(m_view->isMarkdown());
+    m_codeAction->setVisible(m_markdownAction->isVisible());
+    m_codeAction->setEnabled(selected || typing);
 }
 
 void CanvasPart::rebuildWidthMenu()
@@ -707,6 +747,8 @@ void CanvasPart::slotHelp()
                                   "<p><b>Select:</b> draw around something with the lasso or tap it. Drag it to move it, a corner to change its size, "
                                   "the round arrow to turn it. Right click for more.</p>"
                                   "<p><b>Text:</b> tap with the text tool, or tap a text to change it. A hyphen or star and a space begin a list. Ctrl+B is bold.</p>"
+                                  "<p><b>Markdown and code:</b> # begins a heading, **bold**, *italic*; ``` before and after makes a code block, ```r with the colours of R. "
+                                  "You see it when you leave the text. Ctrl+Shift+K makes a text or its selected lines a code block, Ctrl+Shift+M turns Markdown on or off for a text.</p>"
                                   "<p><b>Insert Space:</b> drag up or down to make or remove room below a line.</p>"
                                   "<p>A note that has a file saves itself.</p>"),
                              i18n("Canvas Help"));
@@ -1145,6 +1187,7 @@ void CanvasPart::guiActivateEvent(KParts::GUIActivateEvent *event)
     KParts::ReadWritePart::guiActivateEvent(event);
     if (event->activated()) {
         m_boldAction->setEnabled(true);
+        m_markdownAction->setEnabled(true);
         loadSettings(); // another note may have changed them
         updateCaption();
     } else if (widget()) {
@@ -1155,6 +1198,8 @@ void CanvasPart::guiActivateEvent(KParts::GUIActivateEvent *event)
             action->setEnabled(false);
         }
         m_boldAction->setEnabled(false);
+        m_markdownAction->setEnabled(false);
+        m_codeAction->setEnabled(false);
     }
 }
 
