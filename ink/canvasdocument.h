@@ -50,6 +50,7 @@ struct CanvasItem {
     double fontSize = 14; ///< text items, points
     QColor color; ///< text items
     bool bold = false; ///< text items, the whole box
+    bool markdown = false; ///< text items: shown as Markdown; code blocks are always shown as such
     double angle = 0; ///< degrees clockwise around the middle of rect; unknown items have none
     QJsonObject raw; ///< as read; written back as it is until the item is edited
     bool edited = false; ///< then only what changed is written into raw
@@ -190,16 +191,19 @@ public:
     bool pasteElements(const QByteArray &data, QPointF centre, QList<int> *strokes, QList<int> *items);
     static QRectF copiedRect(const QByteArray &data);
 
-    void addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold = false);
+    void addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold = false, bool markdown = false);
     /** Without a @p width the text keeps its own. */
-    void setText(int index, const QString &text, double fontSize, const QColor &color, bool bold = false, double width = 0);
+    void setText(int index, const QString &text, double fontSize, const QColor &color, bool bold = false, bool markdown = false, double width = 0);
     void setBold(const QList<int> &items, bool bold);
-    static CanvasItem makeText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold);
-    CanvasItem changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold, double width = 0) const;
+    void setMarkdown(const QList<int> &items, bool markdown);
+    /** Every text becomes a code block, or an ordinary text again. */
+    void toggleCodeBlock(const QList<int> &items);
+    static CanvasItem makeText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold, bool markdown = false);
+    CanvasItem changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold, bool markdown = false, double width = 0) const;
     void setTextWidth(int index, double width);
     /** The font text is laid out with, before it is scaled to its size. */
     static QFont layoutFont(bool bold = false);
-    static double textHeight(const QString &text, double fontSize, double width, bool bold = false);
+    static double textHeight(const QString &text, double fontSize, double width, bool bold = false, bool markdown = false);
     /** A line that starts with this is an item of a list: what does not fit into it continues below its first letter. */
     static QString bullet();
 
@@ -241,6 +245,7 @@ private:
     void push(const std::function<void()> &redo, const std::function<void()> &undo);
     void replaceElements(const QList<int> &strokes, const QList<CanvasStroke> &newStrokes, const QList<int> &items, const QList<CanvasItem> &newItems);
     void appendItem(const CanvasItem &item);
+    void changeTexts(const QList<int> &items, const std::function<void(CanvasItem &)> &change);
     QRectF exportRect() const;
     QImage pdfImage(const CanvasItem &item, double pixelsPerPoint) const;
     struct Job;

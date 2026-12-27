@@ -3,6 +3,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "canvasview.h"
+#include "markdown.h"
 
 #include "canvasdocument.h"
 #include "shapes.h"
@@ -155,7 +156,12 @@ QString elementsMimeType()
 QString withBullets(const QString &text)
 {
     QStringList lines = text.split(QLatin1Char('\n'));
-    for (QString &line : lines) {
+    const bool code = Markdown::hasCodeBlock(text);
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        QString &line = lines[i];
+        if (code && Markdown::isInCodeBlock(text, int(i))) {
+            continue;
+        }
         if (line.startsWith(QLatin1String("- ")) || line.startsWith(QLatin1String("* "))) {
             line.replace(0, 2, CanvasDocument::bullet());
         }
@@ -568,6 +574,70 @@ void CanvasView::boldSelection(bool bold)
     select(strokes, items);
 }
 
+bool CanvasView::isMarkdown() const
+{
+    if (selectionHasText()) {
+        return std::all_of(m_selectedItems.begin(), m_selectedItems.end(), [this](int index) {
+            const CanvasItem &item = m_document->items().at(index);
+            return item.type != CanvasItem::Type::Text || item.markdown;
+        });
+    }
+    return m_editor ? m_editMarkdown : m_textMarkdown;
+}
+
+void CanvasView::setNewMarkdown(bool markdown)
+{
+    m_textMarkdown = markdown;
+}
+
+void CanvasView::setMarkdown(bool markdown)
+{
+    if (selectionHasText()) {
+        const QList<int> strokes = m_selectedStrokes;
+        const QList<int> items = m_selectedItems;
+        m_document->setMarkdown(items, markdown);
+        select(strokes, items);
+    } else if (m_editor) {
+        m_editMarkdown = markdown;
+        updateOpenText();
+    } else {
+        m_textMarkdown = markdown;
+    }
+    Q_EMIT markdownChanged();
+}
+
+void CanvasView::toggleCodeBlock()
+{
+    if (!m_editor) {
+        const QList<int> strokes = m_selectedStrokes;
+        const QList<int> items = m_selectedItems;
+        m_document->toggleCodeBlock(items);
+        select(strokes, items);
+        return;
+    }
+    // whole lines; without a selection all of them
+    QTextCursor cursor = m_editor->textCursor();
+    const bool all = !cursor.hasSelection();
+    QTextCursor last = cursor;
+    cursor.setPosition(all ? 0 : cursor.selectionStart());
+    last.setPosition(all ? m_editor->document()->characterCount() - 1 : last.selectionEnd());
+    if (!all && last.atBlockStart() && last.position() > cursor.position()) {
+        last.movePosition(QTextCursor::PreviousCharacter); // the line break was selected, not the next line
+    }
+    cursor.movePosition(QTextCursor::StartOfBlock);
+    last.movePosition(QTextCursor::EndOfBlock);
+    const int start = cursor.position();
+    cursor.setPosition(last.position(), QTextCursor::KeepAnchor);
+    const QString before = cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QString after = Markdown::toggledCodeBlock(before);
+    cursor.insertText(after); // one step for undo
+    // where typing goes on: at the end of the code, before the closing line
+    const bool added = after.size() > before.size();
+    cursor.setPosition(start + int(added ? after.lastIndexOf(QLatin1Char('\n')) : after.size()));
+    m_editor->setTextCursor(cursor);
+    m_editor->setFocus();
+}
+
 void CanvasView::rotateSelection(double degrees)
 {
     finishInteraction();
@@ -607,8 +677,8 @@ void CanvasView::paste(const QPointF *at)
     } else if (mime->hasText() && !mime->text().trimmed().isEmpty()) {
         const QString text = withBullets(mime->text().trimmed().remove(QLatin1Char('\r')));
         const double textWidth = std::clamp(0.8 * width() / m_scale, NewTextWidth, WideTextWidth);
-        const double height = CanvasDocument::textHeight(text, m_fontSize, textWidth, m_textBold);
-        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(textWidth, height) / 2, QSizeF(textWidth, height)), m_textBold);
+        const double height = CanvasDocument::textHeight(text, m_fontSize, textWidth, m_textBold, m_textMarkdown);
+        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(textWidth, height) / 2, QSizeF(textWidth, height)), m_textBold, m_textMarkdown);
     } else {
         return;
     }
@@ -629,7 +699,7 @@ QRectF CanvasView::framedSelection() const
         rect = QRectF(origin + (rect.topLeft() - origin) * m_factor, rect.size() * m_factor);
     } else if (m_action == Action::Width) {
         const CanvasItem &item = m_document->items().at(m_selectedItems.constFirst());
-        rect.setSize(QSizeF(m_textWidth, CanvasDocument::textHeight(item.text, item.fontSize, m_textWidth, item.bold)));
+        rect.setSize(QSizeF(m_textWidth, CanvasDocument::textHeight(item.text, item.fontSize, m_textWidth, item.bold, item.markdown)));
     }
     const double gap = FramePixels / m_scale;
     return rect.translated(m_dragDelta).adjusted(-gap, -gap, gap, gap);
@@ -1037,6 +1107,7 @@ void CanvasView::openEditor(QPointF at)
     m_editSize = m_fontSize;
     m_editColor = m_textColor;
     m_editBold = m_textBold;
+    m_editMarkdown = m_textMarkdown;
     m_editRect = QRectF(at - QPointF(0, m_fontSize * 0.7), QSizeF(newTextWidth(at.x()), m_fontSize));
     QString text;
     const QList<CanvasItem> &items = m_document->items();
@@ -1047,6 +1118,7 @@ void CanvasView::openEditor(QPointF at)
             m_editSize = item.fontSize;
             m_editColor = item.color;
             m_editBold = item.bold;
+            m_editMarkdown = item.markdown;
             m_editRect = item.rect;
             text = item.text;
             m_fontSize = m_editSize;
@@ -1081,6 +1153,7 @@ void CanvasView::openEditor(QPointF at)
     if (m_edited >= 0) {
         Q_EMIT textStyleChanged(m_editSize, m_editColor, m_editBold);
     }
+    Q_EMIT markdownChanged();
     invalidate(); // the item itself is hidden meanwhile
 }
 
@@ -1120,6 +1193,9 @@ void CanvasView::typed(int position, int removed, int added)
     if (position - block.position() != 1 || !(block.text().startsWith(QLatin1String("- ")) || block.text().startsWith(QLatin1String("* ")))) {
         return;
     }
+    if (Markdown::isInCodeBlock(m_editor->toPlainText(), block.blockNumber())) {
+        return;
+    }
     // not while the document is reporting; as a step of its own, so that undo brings the hyphen back
     QTimer::singleShot(0, m_editor, [editor = m_editor, start = block.position()]() {
         QTextCursor cursor(editor->document());
@@ -1138,13 +1214,24 @@ bool CanvasView::typeKey(QKeyEvent *event)
     if (event->matches(QKeySequence::Paste)) {
         const QString text = QGuiApplication::clipboard()->text();
         const QString listed = withBullets(QString(text).remove(QLatin1Char('\r')));
-        if (listed == text) {
+        if (listed == text || Markdown::isInCodeBlock(m_editor->toPlainText(), cursor.blockNumber())) {
             return false;
         }
         cursor.insertText(listed);
         return true;
     }
     const QString line = cursor.block().text();
+    const bool newLine = (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && event->modifiers() == Qt::NoModifier;
+    if (newLine && (line.startsWith(QLatin1Char(' ')) || line.startsWith(QLatin1Char('\t'))) && Markdown::isInCodeBlock(m_editor->toPlainText(), cursor.blockNumber())) {
+        // code goes on as far in as the line before
+        qsizetype indent = 0;
+        while (indent < std::min<qsizetype>(line.size(), cursor.positionInBlock()) && line.at(indent).isSpace()) {
+            ++indent;
+        }
+        cursor.insertText(QLatin1Char('\n') + line.left(indent));
+        m_editor->setTextCursor(cursor);
+        return true;
+    }
     const int column = cursor.positionInBlock();
     const int length = int(CanvasDocument::bullet().size());
     if (cursor.hasSelection() || !line.startsWith(CanvasDocument::bullet()) || column < length) {
@@ -1187,11 +1274,11 @@ void CanvasView::updateOpenText()
     }
     const QString text = editedText();
     if (m_edited < 0) {
-        m_document->setOpenText(text.isEmpty() ? std::nullopt : std::optional(CanvasDocument::makeText(text, m_editSize, m_editColor, m_editRect, m_editBold)), -1);
+        m_document->setOpenText(text.isEmpty() ? std::nullopt : std::optional(CanvasDocument::makeText(text, m_editSize, m_editColor, m_editRect, m_editBold, m_editMarkdown)), -1);
     } else {
         const CanvasItem &old = m_document->items().at(m_edited);
-        const bool same = old.text == text && qFuzzyCompare(old.fontSize, m_editSize) && old.color == m_editColor && old.bold == m_editBold && qFuzzyCompare(old.rect.width(), m_editRect.width());
-        m_document->setOpenText(same ? std::nullopt : std::optional(m_document->changedText(m_edited, text, m_editSize, m_editColor, m_editBold, m_editRect.width())), m_edited);
+        const bool same = old.text == text && qFuzzyCompare(old.fontSize, m_editSize) && old.color == m_editColor && old.bold == m_editBold && old.markdown == m_editMarkdown && qFuzzyCompare(old.rect.width(), m_editRect.width());
+        m_document->setOpenText(same ? std::nullopt : std::optional(m_document->changedText(m_edited, text, m_editSize, m_editColor, m_editBold, m_editMarkdown, m_editRect.width())), m_edited);
     }
     Q_EMIT textEdited();
 }
@@ -1211,16 +1298,17 @@ void CanvasView::commitText()
     m_textGrip->hide();
     if (m_edited < 0) {
         if (!text.isEmpty()) {
-            m_document->addText(text, m_editSize, m_editColor, m_editRect, m_editBold);
+            m_document->addText(text, m_editSize, m_editColor, m_editRect, m_editBold, m_editMarkdown);
         }
     } else if (text.isEmpty()) {
         m_document->removeElements({}, {m_edited});
     } else {
-        m_document->setText(m_edited, text, m_editSize, m_editColor, m_editBold, m_editRect.width());
+        m_document->setText(m_edited, text, m_editSize, m_editColor, m_editBold, m_editMarkdown, m_editRect.width());
     }
     m_edited = -1;
     invalidate();
     Q_EMIT textEdited();
+    Q_EMIT markdownChanged();
 }
 
 bool CanvasView::eventFilter(QObject *object, QEvent *event)

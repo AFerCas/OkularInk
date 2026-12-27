@@ -73,6 +73,13 @@ public:
     bool selectionHasText() const;
     bool isSelectionBold() const;
     void boldSelection(bool bold);
+    /** Of the selection, else of the text being typed, else of new texts. */
+    bool isMarkdown() const;
+    void setMarkdown(bool markdown);
+    /** What new texts are. */
+    void setNewMarkdown(bool markdown);
+    /** The selected texts, or the selected lines of the text being typed, or all of it: into a code block and back. */
+    void toggleCodeBlock();
     void rotateSelection(double degrees);
     static bool canPaste();
     /** Copied ink and items, a picture or text, in the middle of the view or at @p at (widget position). */
@@ -95,6 +102,8 @@ Q_SIGNALS:
     void textEdited();
     /** An existing text was opened; its style is the current one now. */
     void textStyleChanged(double fontSize, const QColor &color, bool bold);
+    /** isMarkdown() may have changed because typing began or ended. */
+    void markdownChanged();
     void contextMenuRequested(QPoint globalPos, QPointF pos);
 
 protected:
@@ -226,6 +235,8 @@ private:
     double m_editSize = 14;
     QColor m_editColor;
     bool m_editBold = false;
+    bool m_textMarkdown = false; ///< of new texts; CanvasPart turns it on
+    bool m_editMarkdown = false;
 
     QPointer<QWidget> m_bar;
     QTimer m_barTimer;

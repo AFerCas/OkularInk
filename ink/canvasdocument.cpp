@@ -3,6 +3,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "canvasdocument.h"
+#include "markdown.h"
 #include "notelink.h"
 
 #include <KLocalizedString>
@@ -83,8 +84,21 @@ void updateLanes(CanvasStroke &stroke)
 constexpr int LayoutPixels = 100; // text is laid out at this size and scaled, so it wraps alike at every zoom and in the PDF
 
 /** Lays out text in a box of @p width points and returns its height. Paints it if there is a painter. */
-double layoutText(const QString &text, double fontSize, double width, bool bold, QPainter *painter, QPointF topLeft)
+double layoutText(const QString &text, double fontSize, double width, bool bold, bool markdown, QPainter *painter, QPointF topLeft, const QColor &paper = Qt::white)
 {
+    if (markdown || Markdown::hasCodeBlock(text)) {
+        const double pixel = fontSize / LayoutPixels;
+        if (painter) {
+            painter->save();
+            painter->translate(topLeft);
+            painter->scale(pixel, pixel);
+        }
+        const double height = Markdown::layout(text, LayoutPixels, width / pixel, bold, markdown, painter, paper);
+        if (painter) {
+            painter->restore();
+        }
+        return height * pixel;
+    }
     const QFont font = CanvasDocument::layoutFont(bold);
     const double bulletWidth = QFontMetricsF(font).horizontalAdvance(CanvasDocument::bullet());
     QTextOption option;
@@ -154,7 +168,7 @@ double normalAngle(double degrees)
 void resizeText(CanvasItem &item, double width)
 {
     const QPointF corner = turnAround(item.rect.center(), item.angle).map(item.rect.topLeft());
-    const QSizeF size(width, CanvasDocument::textHeight(item.text, item.fontSize, width, item.bold));
+    const QSizeF size(width, CanvasDocument::textHeight(item.text, item.fontSize, width, item.bold, item.markdown));
     const QPointF centre = corner + QTransform().rotate(item.angle).map(QPointF(size.width(), size.height()) / 2);
     item.rect = QRectF(centre - QPointF(size.width(), size.height()) / 2, size);
 }
@@ -302,6 +316,7 @@ CanvasItem readItem(const QJsonObject &object, const QString &folder)
         item.fontSize = readFontSize(object);
         item.color = readColor(object.value(QLatin1String("color")), TextColor);
         item.bold = object.value(QLatin1String("bold")).toBool();
+        item.markdown = object.value(QLatin1String("markdown")).toBool();
         item.angle = normalAngle(object.value(QLatin1String("angle")).toDouble());
         resizeText(item, std::max(item.rect.width(), item.fontSize));
     }
@@ -341,6 +356,11 @@ QJsonObject itemToJson(const CanvasItem &item, const QString &folder)
             put("bold", true);
         } else {
             object.remove(QLatin1String("bold"));
+        }
+        if (item.markdown) {
+            put("markdown", true);
+        } else {
+            object.remove(QLatin1String("markdown"));
         }
     } else {
         put("type", QStringLiteral("image"));
@@ -680,7 +700,7 @@ static bool sameText(const std::optional<CanvasItem> &a, const std::optional<Can
     if (!a || !b) {
         return a.has_value() == b.has_value();
     }
-    return a->text == b->text && a->fontSize == b->fontSize && a->color == b->color && a->bold == b->bold && a->rect.topLeft() == b->rect.topLeft() && a->rect.width() == b->rect.width();
+    return a->text == b->text && a->fontSize == b->fontSize && a->color == b->color && a->bold == b->bold && a->markdown == b->markdown && a->rect.topLeft() == b->rect.topLeft() && a->rect.width() == b->rect.width();
 }
 
 void CanvasDocument::setOpenText(const std::optional<CanvasItem> &item, int index)
@@ -1247,12 +1267,12 @@ QFont CanvasDocument::layoutFont(bool bold)
     return font;
 }
 
-double CanvasDocument::textHeight(const QString &text, double fontSize, double width, bool bold)
+double CanvasDocument::textHeight(const QString &text, double fontSize, double width, bool bold, bool markdown)
 {
-    return layoutText(text, fontSize, width, bold, nullptr, QPointF());
+    return layoutText(text, fontSize, width, bold, markdown, nullptr, QPointF());
 }
 
-CanvasItem CanvasDocument::makeText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold)
+CanvasItem CanvasDocument::makeText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold, bool markdown)
 {
     CanvasItem item;
     item.id = newId();
@@ -1261,35 +1281,37 @@ CanvasItem CanvasDocument::makeText(const QString &text, double fontSize, const 
     item.fontSize = fontSize;
     item.color = color;
     item.bold = bold;
-    item.rect = QRectF(rect.topLeft(), QSizeF(rect.width(), textHeight(text, fontSize, rect.width(), bold)));
+    item.markdown = markdown;
+    item.rect = QRectF(rect.topLeft(), QSizeF(rect.width(), textHeight(text, fontSize, rect.width(), bold, markdown)));
     return item;
 }
 
-CanvasItem CanvasDocument::changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold, double width) const
+CanvasItem CanvasDocument::changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold, bool markdown, double width) const
 {
     CanvasItem item = m_items.at(index);
     const double newWidth = width > 0 ? width : item.rect.width();
-    if (item.text != text || !qFuzzyCompare(item.fontSize, fontSize) || item.color != color || item.bold != bold || !qFuzzyCompare(item.rect.width(), newWidth)) {
+    if (item.text != text || !qFuzzyCompare(item.fontSize, fontSize) || item.color != color || item.bold != bold || item.markdown != markdown || !qFuzzyCompare(item.rect.width(), newWidth)) {
         item.text = text;
         item.fontSize = fontSize;
         item.color = color;
         item.bold = bold;
+        item.markdown = markdown;
         item.edited = true;
         resizeText(item, newWidth);
     }
     return item;
 }
 
-void CanvasDocument::addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold)
+void CanvasDocument::addText(const QString &text, double fontSize, const QColor &color, const QRectF &rect, bool bold, bool markdown)
 {
-    appendItem(makeText(text, fontSize, color, rect, bold));
+    appendItem(makeText(text, fontSize, color, rect, bold, markdown));
 }
 
-void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color, bool bold, double width)
+void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color, bool bold, bool markdown, double width)
 {
     const CanvasItem &old = m_items.at(index);
-    if (old.text != text || !qFuzzyCompare(old.fontSize, fontSize) || old.color != color || old.bold != bold || (width > 0 && !qFuzzyCompare(old.rect.width(), width))) {
-        replaceElements({}, {}, {index}, {changedText(index, text, fontSize, color, bold, width)});
+    if (old.text != text || !qFuzzyCompare(old.fontSize, fontSize) || old.color != color || old.bold != bold || old.markdown != markdown || (width > 0 && !qFuzzyCompare(old.rect.width(), width))) {
+        replaceElements({}, {}, {index}, {changedText(index, text, fontSize, color, bold, markdown, width)});
     }
 }
 
@@ -1301,6 +1323,39 @@ void CanvasDocument::setBold(const QList<int> &items, bool bold)
         CanvasItem item = m_items.at(index);
         if (item.type == CanvasItem::Type::Text && item.bold != bold) {
             item.bold = bold;
+            resizeText(item, item.rect.width());
+            item.edited = true;
+            texts.append(index);
+            newItems.append(item);
+        }
+    }
+    if (!texts.isEmpty()) {
+        replaceElements({}, {}, texts, newItems);
+    }
+}
+
+void CanvasDocument::setMarkdown(const QList<int> &items, bool markdown)
+{
+    changeTexts(items, [markdown](CanvasItem &item) { item.markdown = markdown; });
+}
+
+void CanvasDocument::toggleCodeBlock(const QList<int> &items)
+{
+    changeTexts(items, [](CanvasItem &item) { item.text = Markdown::toggledCodeBlock(item.text); });
+}
+
+void CanvasDocument::changeTexts(const QList<int> &items, const std::function<void(CanvasItem &)> &change)
+{
+    QList<int> texts;
+    QList<CanvasItem> newItems;
+    for (const int index : items) {
+        const CanvasItem &old = m_items.at(index);
+        if (old.type != CanvasItem::Type::Text) {
+            continue;
+        }
+        CanvasItem item = old;
+        change(item);
+        if (item.text != old.text || item.markdown != old.markdown) {
             resizeText(item, item.rect.width());
             item.edited = true;
             texts.append(index);
@@ -1597,7 +1652,7 @@ void CanvasDocument::paintItem(QPainter &painter, const CanvasItem &item, const 
     if (item.type == CanvasItem::Type::Text) {
         painter.save();
         painter.setPen(onPaper(item.color));
-        layoutText(item.text, item.fontSize, rect.width(), item.bold, &painter, rect.topLeft());
+        layoutText(item.text, item.fontSize, rect.width(), item.bold, item.markdown, &painter, rect.topLeft(), m_paper);
         painter.restore();
         return;
     }
