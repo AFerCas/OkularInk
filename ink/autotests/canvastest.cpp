@@ -847,13 +847,13 @@ void CanvasTest::viewBullets()
     editor->redo();
     QCOMPARE(editor->toPlainText(), CanvasDocument::bullet());
     editor->moveCursor(QTextCursor::End);
-    QTest::keyClicks(editor, QStringLiteral("first point with many words that do not fit into one line of this box"));
+    QTest::keyClicks(editor, QStringLiteral("first point with many words, really a lot more words than would ever fit into one line of this box"));
     QTest::keyClick(editor, Qt::Key_Return);
     QTest::keyClicks(editor, QStringLiteral("two"));
     QTest::keyClick(editor, Qt::Key_Return);
     QTest::keyClick(editor, Qt::Key_Return); // on an empty bullet
     QTest::keyClicks(editor, QStringLiteral("after"));
-    const QString wanted = QStringLiteral("%1first point with many words that do not fit into one line of this box\n%1two\nafter").arg(CanvasDocument::bullet());
+    const QString wanted = QStringLiteral("%1first point with many words, really a lot more words than would ever fit into one line of this box\n%1two\nafter").arg(CanvasDocument::bullet());
     QCOMPARE(editor->toPlainText(), wanted);
     QCoreApplication::processEvents();
 

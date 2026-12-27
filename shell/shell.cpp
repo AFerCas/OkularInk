@@ -1278,7 +1278,17 @@ void Shell::setActiveTab(int tab)
             m_annotationToolBarHeight = bar->height();
         }
     }
+    // OkularInk: createGUI() puts back the window layout of the last start, without the row kept below.
+    // Side by side the pages would change their size twice at every switch, so there it finds no layout.
+    const QString layoutGroup = stateConfigGroup().name();
+    if (m_panes.size() > 1) {
+        setStateConfigGroup(QStringLiteral("OkularInk no layout"));
+    }
     createGUI(m_tabs[tab].part);
+    setStateConfigGroup(layoutGroup);
+    if (QToolBar *bar = annotationToolBar(); bar && m_panes.size() > 1 && toolBarArea(bar) != m_annotationToolBarArea && m_annotationToolBarArea != Qt::NoToolBarArea) {
+        addToolBar(m_annotationToolBarArea, bar);
+    }
     Ink::showToolBarArrows(this); // OkularInk
     if (QToolBar *bar = annotationToolBar(); bar && m_annotationToolBarBreak && !toolBarBreak(bar)) {
         insertToolBarBreak(bar);

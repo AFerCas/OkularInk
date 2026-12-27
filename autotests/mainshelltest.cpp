@@ -116,6 +116,7 @@ private Q_SLOTS:
     void test2FilesError();
     void testMiddleButtonCloseUndo();
     void testNoteTabs(); // OkularInk
+    void testSideBySide_data(); // OkularInk
     void testSideBySide(); // OkularInk
     void testSameFileTwice(); // OkularInk
     void testRenameNote(); // OkularInk
@@ -658,8 +659,17 @@ bool equalWidths(const QList<QTabWidget *> &panes)
 }
 
 // OkularInk: a tab dragged to one side, and what changes when the pen goes from one side to the other
+void MainShellTest::testSideBySide_data()
+{
+    QTest::addColumn<QByteArray>("windowState");
+    QTest::newRow("new window") << QByteArray();
+    // KMainWindow puts a saved layout back at every createGUI()
+    QTest::newRow("restored window") << QByteArray("AAAA/wAAAAD9AAAAAQAAAAAAAACKAAADKPwCAAAAAfsAAAAcAG8AawB1AGwAYQByAF8AcwBpAGQAZQBiAGEAcgEAAABcAAADKAAAAOQA///+AAAFTAAAAygAAAAEAAAABAAAAAgAAAAI/AAAAAMAAAABAAAAAQAAACwAcQB1AGkAYwBrAEEAbgBuAG8AdABhAHQAaQBvAG4AVABvAG8AbABCAGEAcgIAAAAA/////wAAAAAAAAAAAAAAAgAAAAEAAAAWAG0AYQBpAG4AVABvAG8AbABCAGEAcgEAAAAA/////wAAAAAAAAAAAAAAAgAAAAEAAAAiAGEAbgBuAG8AdABhAHQAaQBvAG4AVABvAG8AbABCAGEAcgEAAAAA/////wAAAAAAAAAA");
+}
+
 void MainShellTest::testSideBySide()
 {
+    QFETCH(QByteArray, windowState);
     QTemporaryDir dir;
     const QString note = dir.filePath(QStringLiteral("n.okink.json"));
     QFile file(note);
@@ -674,6 +684,10 @@ void MainShellTest::testSideBySide()
     QVERIFY(shell);
     QVERIFY(QTest::qWaitForWindowExposed(shell));
     shell->resize(1500, 900);
+    if (!windowState.isEmpty()) {
+        QVERIFY(shell->restoreState(QByteArray::fromBase64(windowState)));
+        shell->stateConfigGroup().writeEntry("State", windowState);
+    }
     QWidget *sidebar = shell->findChild<QWidget *>(QStringLiteral("okular_sidebar"));
     if (!sidebar->isVisible()) {
         shell->m_showSidebarAction->trigger();
