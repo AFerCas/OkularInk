@@ -25,6 +25,15 @@ moved. A note without a file goes to `<local app data>/unsaved-notes` (`NoteDraf
 Text that is still being typed is saved too (`CanvasDocument::setOpenText`), without an undo step.
 A note has no side panel; `Shell` remembers whether the other tabs had one. New notes are saved in `Documents/OkularInk`. Every change goes through one `QUndoCommand` of `CanvasDocument`.
 
+## Views side by side
+`Shell` holds one or more tab widgets in a `QSplitter` (`m_panes`, left to right); `m_tabs` holds the tabs of all of them in that order.
+`activeTab()` is the current tab of the view touched last; menus, tools and the sidebar are its own. Reasons in `.adr/0007`.
+- A tab dragged out of the tab bar goes to a new view (edge) or into another view (middle). This is not `QDrag`, so pen and finger can do it too.
+- Files dropped from outside: at an edge every file gets a view, in the middle a tab. All views get the same width when one is added or removed.
+- One PDF can be open twice (File > Show This File Twice, dragging its only tab to an edge, or dropping it again); each view is a document
+  of its own, and after saving one the other reloads. A note is never open twice.
+- Nothing may move when the pen changes sides: beside a document the sidebar stays, and an empty row replaces the annotation toolbar.
+
 ## Rules while writing
 - Nothing is compiled until the tower is available: use only Qt 6.12 / KF 6.33 / C++20 API you are certain of, check every
   signature against the headers in this tree, and keep code simple. Strings use QStringLiteral/QLatin1String

@@ -1144,11 +1144,17 @@ void CanvasPart::guiActivateEvent(KParts::GUIActivateEvent *event)
 {
     KParts::ReadWritePart::guiActivateEvent(event);
     if (event->activated()) {
+        m_boldAction->setEnabled(true);
         loadSettings(); // another note may have changed them
         updateCaption();
     } else if (widget()) {
         m_view->finishInteraction();
         slotAutosave();
+        // beside another file the bar at the selection stays visible; its shortcuts belong to that file now
+        for (QAction *action : std::as_const(m_selectionActions)) {
+            action->setEnabled(false);
+        }
+        m_boldAction->setEnabled(false);
     }
 }
 

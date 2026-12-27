@@ -17,6 +17,7 @@
 #include <QList>
 #include <QMimeDatabase>
 #include <QMimeType>
+#include <QPointer>
 #include <kparts/mainwindow.h>
 #include <kparts/readwritepart.h>
 
@@ -32,7 +33,10 @@
 class Sidebar;
 class KRecentFilesAction;
 class KToggleAction;
+class QSplitter;
 class QTabWidget;
+class QToolBar;
+class PaneWatcher;
 class KPluginFactory;
 
 /**
@@ -162,7 +166,7 @@ private:
     void connectPart(const KParts::ReadWritePart *part, bool isNote);
     // OkularInk: tabs hold either the Okular part or a note canvas
     KParts::ReadWritePart *addNote();
-    int appendTab(bool isNote, const QString &title);
+    int appendTab(bool isNote, const QString &title, QTabWidget *pane = nullptr); ///< without a pane: the active one
     int replaceTabPart(int tab, bool isNote);
     void removeTab(int tab);
     void updateTabBar();
@@ -172,6 +176,30 @@ private:
     int findTabIndex(QObject *sender) const;
     int findTabIndex(const QUrl &url) const;
     void readRecentFilesSettings();
+
+    // OkularInk: tabs side by side
+    struct DropZone {
+        QPointer<QTabWidget> pane;
+        int side = 0; ///< -1 a new view on its left, 1 on its right, 0 a tab in it
+    };
+    QTabWidget *createPane();
+    QTabWidget *addPane(QTabWidget *neighbour, int side);
+    void removePane(QTabWidget *pane);
+    void panesChanged();
+    int firstTab(const QTabWidget *pane) const;
+    QTabWidget *paneOf(int tab) const;
+    int tabInPane(int tab) const;
+    int activeTab() const;
+    int visibleDocument();
+    void keepToolBarRow(bool keep);
+    void moveTab(int tab, QTabWidget *target);
+    void showTwice(int tab, int side);
+    void openInNewPane(const QUrl &url, QTabWidget *neighbour, int side);
+    void dropUrls(const QList<QUrl> &urls, const DropZone &zone);
+    void dropTab(KParts::ReadWritePart *part, const DropZone &zone);
+    DropZone dropZoneAt(QPoint globalPos, const QTabWidget *source) const;
+    void showDropZone(const DropZone &zone);
+    bool tabBarEvent(QTabWidget *pane, QEvent *event);
 
 private:
     void reloadAllXML();
@@ -188,12 +216,26 @@ private:
     bool m_menuBarWasShown, m_toolBarWasShown;
     bool m_annotationToolBarBreak = true; // OkularInk: whether it has a row of its own
     bool m_unique;
-    QTabWidget *m_tabWidget;
+    QTabWidget *m_tabWidget; ///< OkularInk: always the first of m_panes
+    QList<QTabWidget *> m_panes; ///< OkularInk: from left to right, only empty while something is moved
+    QTabWidget *m_activePane = nullptr;
+    QSplitter *m_splitter = nullptr;
+    QWidget *m_dropMark = nullptr;
+    PaneWatcher *m_paneWatcher = nullptr;
+    QPointer<KParts::ReadWritePart> m_pressedTab;
+    QPointer<KParts::ReadWritePart> m_lastDocument;
+    bool m_draggingTab = false;
+    bool m_endingTabMove = false;
+    bool m_changingPanes = false;
+    QToolBar *m_emptyToolBar = nullptr;
+    Qt::ToolBarArea m_annotationToolBarArea = Qt::TopToolBarArea;
+    int m_annotationToolBarHeight = 0;
+    QAction *m_showTwiceAction = nullptr;
     KToggleAction *m_openInTab;
     WelcomeScreen *m_welcomeScreen;
     QStackedWidget *m_centralStackedWidget;
     Sidebar *m_sidebar = nullptr;
-    // OkularInk: notes have no sidebar; this is what the other tabs get back
+    // OkularInk: notes alone have no sidebar; this is what the other tabs get back
     bool m_noteActive = false;
     bool m_sidebarWanted = true;
 

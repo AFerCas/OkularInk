@@ -48,8 +48,10 @@
 #include <QMenuBar>
 #include <QMimeData>
 #include <QObject>
+#include <QPainter>
 #include <QPointer>
 #include <QScreen>
+#include <QSplitter>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
@@ -192,6 +194,53 @@ private:
     QWidget *m_dumbTitleWidget = nullptr;
 };
 
+// OkularInk: shows where a dragged tab or file will go
+class DropMark : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit DropMark(QWidget *parent)
+        : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents); // also makes drag and drop look through it
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        QColor color = palette().color(QPalette::Highlight);
+        painter.setPen(QPen(color, 2));
+        color.setAlpha(70);
+        painter.setBrush(color);
+        painter.drawRect(rect().adjusted(1, 1, -1, -1));
+    }
+};
+
+// OkularInk: tells which view is touched before the view itself hears of it, so that menus and tools are its own
+class PaneWatcher : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TabletPress || event->type() == QEvent::TouchBegin) {
+            if (QWidget *widget = qobject_cast<QWidget *>(object)) {
+                Q_EMIT pressed(widget);
+            }
+        }
+        return false;
+    }
+
+Q_SIGNALS:
+    void pressed(QWidget *widget);
+};
+
 Shell::Shell(const QString &serializedOptions)
     : KParts::MainWindow()
     , m_menuBarWasShown(true)
@@ -240,21 +289,24 @@ Shell::Shell(const QString &serializedOptions)
         m_welcomeScreen->installEventFilter(this);
 
         // Setup tab bar
-        m_tabWidget = new QTabWidget(this);
-        m_tabWidget->setTabsClosable(true);
-        m_tabWidget->setElideMode(Qt::ElideRight);
-        m_tabWidget->tabBar()->hide();
-        m_tabWidget->setDocumentMode(true);
-        m_tabWidget->setMovable(true);
-
-        m_tabWidget->setAcceptDrops(true);
-        m_tabWidget->tabBar()->installEventFilter(this);
-
-        m_centralStackedWidget->addWidget(m_tabWidget);
-
-        connect(m_tabWidget, &QTabWidget::currentChanged, this, &Shell::setActiveTab);
-        connect(m_tabWidget, &QTabWidget::tabCloseRequested, this, &Shell::closeTab);
-        connect(m_tabWidget->tabBar(), &QTabBar::tabMoved, this, &Shell::moveTabData);
+        // OkularInk: one or more tab widgets side by side
+        m_splitter = new QSplitter(Qt::Horizontal, this);
+        m_splitter->setChildrenCollapsible(false);
+        m_tabWidget = createPane();
+        m_activePane = m_tabWidget;
+        m_panes.append(m_tabWidget);
+        m_splitter->addWidget(m_tabWidget);
+        m_centralStackedWidget->addWidget(m_splitter);
+        m_dropMark = new DropMark(m_centralStackedWidget);
+        m_paneWatcher = new PaneWatcher(this);
+        connect(m_paneWatcher, &PaneWatcher::pressed, this, [this](QWidget *widget) {
+            for (const QTabWidget *pane : std::as_const(m_panes)) {
+                if (pane != m_activePane && pane->isAncestorOf(widget)) {
+                    setActiveTab(firstTab(pane) + pane->currentIndex());
+                    return;
+                }
+            }
+        });
 
         m_sidebar = new Sidebar;
         m_sidebar->setObjectName(QStringLiteral("okular_sidebar"));
@@ -343,30 +395,40 @@ void Shell::keyPressEvent(QKeyEvent *e)
 
 bool Shell::eventFilter(QObject *obj, QEvent *event)
 {
+    // OkularInk: at the left or right edge of a view, files get a view of their own
+    const auto zoneOf = [this, obj](const QDropEvent *drop) {
+        return obj == m_welcomeScreen ? DropZone() : dropZoneAt(static_cast<QWidget *>(obj)->mapToGlobal(drop->position().toPoint()), nullptr);
+    };
+    if (event->type() == QEvent::DragLeave) {
+        m_dropMark->hide();
+    }
+
     QDragMoveEvent *dmEvent = dynamic_cast<QDragMoveEvent *>(event);
     if (dmEvent) {
         bool accept = dmEvent->mimeData()->hasUrls();
         event->setAccepted(accept);
+        if (accept) {
+            showDropZone(zoneOf(dmEvent)); // OkularInk
+        }
         return accept;
     }
 
     QDropEvent *dEvent = dynamic_cast<QDropEvent *>(event);
     if (dEvent) {
         const QList<QUrl> list = KUrlMimeData::urlsFromMimeData(dEvent->mimeData());
-        handleDroppedUrls(list);
+        const DropZone zone = zoneOf(dEvent); // OkularInk
+        m_dropMark->hide();
+        dropUrls(list, zone);
         dEvent->setAccepted(true);
         return true;
     }
 
-    // Handle middle button click events on the tab bar
-    if (obj == m_tabWidget->tabBar() && event->type() == QEvent::MouseButtonRelease) {
-        QMouseEvent *mEvent = static_cast<QMouseEvent *>(event);
-        if (mEvent->button() == Qt::MiddleButton) {
-            int tabIndex = m_tabWidget->tabBar()->tabAt(mEvent->pos());
-            if (tabIndex != -1) {
-                closeTab(tabIndex);
+    for (QTabWidget *pane : std::as_const(m_panes)) { // OkularInk
+        if (obj == pane->tabBar()) {
+            if (tabBarEvent(pane, event)) {
                 return true;
             }
+            break;
         }
     }
     return KParts::MainWindow::eventFilter(obj, event);
@@ -397,7 +459,14 @@ Shell::~Shell()
     }
 #endif // HAVE_DBUS
 
-    delete m_tabWidget;
+    // OkularInk: no more events from the views
+    m_changingPanes = true;
+    for (QTabWidget *pane : std::as_const(m_panes)) {
+        pane->removeEventFilter(this);
+        pane->tabBar()->removeEventFilter(this);
+    }
+    m_panes.clear();
+    delete m_splitter;
 }
 
 // Open a new document if we have space for it
@@ -410,7 +479,7 @@ bool Shell::openDocument(const QUrl &url, const QString &serializedOptions)
 
     hideWelcomeScreen();
 
-    const int activeTab = m_tabWidget->currentIndex(); // OkularInk
+    const int activeTab = this->activeTab(); // OkularInk
 
     // Return false if we can't open new tabs and the only part is occupied
     if (!opensNewFilesInTabs(activeTab) && !isPlaceholder(activeTab) && !ShellUtils::unique(serializedOptions)) {
@@ -438,7 +507,7 @@ void Shell::openNewlySignedFile(const QString &path, int pageNumber)
     QUrl url = QUrl::fromLocalFile(path);
     url.setFragment(QStringLiteral("page=%1").arg(pageNumber));
 
-    const int activeTab = m_tabWidget->currentIndex();
+    const int activeTab = this->activeTab();
     KParts::ReadWritePart *const activePart = m_tabs[activeTab].part;
     activePart->closeUrl(false);
     activePart->openUrl(url);
@@ -450,7 +519,7 @@ bool Shell::canOpenDocs(int numDocs, int desktop)
         return false;
     }
 
-    const int activeTab = m_tabWidget->currentIndex(); // OkularInk
+    const int activeTab = this->activeTab(); // OkularInk
     const bool allowTabs = opensNewFilesInTabs(activeTab);
 
     if (!allowTabs && (numDocs > 1 || !isPlaceholder(activeTab))) {
@@ -485,7 +554,7 @@ void Shell::openUrl(const QUrl &url, const QString &serializedOptions)
         }
     }
 
-    int activeTab = m_tabWidget->currentIndex();
+    int activeTab = this->activeTab();
     if (!isPlaceholder(activeTab)) {
         KParts::ReadWritePart *const activePart = m_tabs[activeTab].part;
         if (m_unique) {
@@ -515,8 +584,8 @@ void Shell::openUrl(const QUrl &url, const QString &serializedOptions)
     }
     KParts::ReadWritePart *const part = m_tabs[activeTab].part;
 
-    m_tabWidget->setTabText(activeTab, url.fileName());
-    m_tabWidget->setTabToolTip(activeTab, url.fileName());
+    paneOf(activeTab)->setTabText(tabInPane(activeTab), url.fileName());
+    paneOf(activeTab)->setTabToolTip(tabInPane(activeTab), url.fileName());
 
     applyOptionsToPart(part, serializedOptions);
     bool openOk = part->openUrl(url);
@@ -543,7 +612,7 @@ KParts::ReadWritePart *Shell::addNote()
     const bool wasWelcome = m_centralStackedWidget->currentWidget() == m_welcomeScreen;
     hideWelcomeScreen();
 
-    int tab = m_tabWidget->currentIndex();
+    int tab = activeTab();
     if (isPlaceholder(tab) && (wasWelcome || !m_tabs[tab].isNote)) {
         tab = replaceTabPart(tab, true);
     } else if (opensNewFilesInTabs(tab)) {
@@ -554,7 +623,7 @@ KParts::ReadWritePart *Shell::addNote()
         newShell->show();
         return newShell->addNote();
     }
-    m_tabWidget->setTabText(tab, i18n("New Note"));
+    paneOf(tab)->setTabText(tabInPane(tab), i18n("New Note"));
     m_tabs[tab].part->widget()->setFocus();
     return m_tabs[tab].part;
 }
@@ -591,9 +660,9 @@ void Shell::slotNoteSaveState(const QString &problem)
     }
     const KParts::ReadWritePart *const part = m_tabs[tab].part;
     const QString name = part->url().isEmpty() ? i18n("New Note") : part->url().fileName();
-    m_tabWidget->setTabText(tab, part->isModified() ? name + QLatin1String(" *") : name);
-    m_tabWidget->setTabToolTip(tab, problem.isEmpty() ? name : problem);
-    m_tabWidget->setTabIcon(tab, problem.isEmpty() ? noteIcon() : QIcon::fromTheme(QStringLiteral("dialog-warning")));
+    paneOf(tab)->setTabText(tabInPane(tab), part->isModified() ? name + QLatin1String(" *") : name);
+    paneOf(tab)->setTabToolTip(tabInPane(tab), problem.isEmpty() ? name : problem);
+    paneOf(tab)->setTabIcon(tabInPane(tab), problem.isEmpty() ? noteIcon() : QIcon::fromTheme(QStringLiteral("dialog-warning")));
 }
 
 // An empty tab whose part may be reused or thrown away
@@ -611,17 +680,23 @@ bool Shell::opensNewFilesInTabs(int tab) const
     return qobject_cast<Okular::ViewerInterface *>(m_tabs[tab].part)->openNewFilesInTabs();
 }
 
-int Shell::appendTab(bool isNote, const QString &title)
+int Shell::appendTab(bool isNote, const QString &title, QTabWidget *pane)
 {
+    if (!pane) {
+        pane = m_activePane;
+    }
     TabState state(isNote ? createCanvasPart(this) : m_partFactory->create<KParts::ReadWritePart>(this));
     state.isNote = isNote;
     state.closeEnabled = isNote; // the Okular part reports this itself
-    const int index = m_tabs.size();
-    m_tabs.append(state);
+    const int index = firstTab(pane) + pane->count();
+    m_tabs.insert(index, state);
     connectPart(state.part, isNote);
-    m_tabWidget->addTab(state.part->widget(), title);
     if (isNote) {
-        m_tabWidget->setTabIcon(index, noteIcon());
+        state.part->widget()->installEventFilter(this); // it accepts files itself, but does not know the views
+    }
+    pane->addTab(state.part->widget(), title);
+    if (isNote) {
+        paneOf(index)->setTabIcon(tabInPane(index), noteIcon());
     }
     updateTabBar();
     return index;
@@ -655,8 +730,14 @@ void Shell::removeTab(int tab)
     }
 
     part->deleteLater();
+    QTabWidget *const pane = paneOf(tab);
+    const int index = tabInPane(tab);
     m_tabs.removeAt(tab);
-    m_tabWidget->removeTab(tab);
+    pane->removeTab(index);
+    if (pane->count() == 0 && m_panes.size() > 1) {
+        removePane(pane);
+        setActiveTab(activeTab());
+    }
     updateTabBar();
 }
 
@@ -664,7 +745,17 @@ void Shell::removeTab(int tab)
 void Shell::updateTabBar()
 {
     const bool several = m_tabs.size() > 1;
-    m_tabWidget->tabBar()->setVisible(several);
+    for (const QTabWidget *pane : std::as_const(m_panes)) {
+        pane->tabBar()->setVisible(several);
+        // the tabs of the views that menus and tools do not belong to are paler
+        QPalette palette;
+        if (pane != m_activePane) {
+            for (const QPalette::ColorRole role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text}) {
+                palette.setColor(role, palette.color(QPalette::Disabled, role));
+            }
+        }
+        pane->tabBar()->setPalette(palette);
+    }
     m_nextTabAction->setEnabled(several);
     m_prevTabAction->setEnabled(several);
 }
@@ -695,7 +786,7 @@ QStringList Shell::documentMimeTypes()
 
 void Shell::closeUrl()
 {
-    closeTab(m_tabWidget->currentIndex());
+    closeTab(activeTab());
 
     // When closing the current tab two things can happen:
     //  * the focus was on the tab
@@ -704,8 +795,8 @@ void Shell::closeUrl()
     //  * If it was on the tab, logic says it should go back to the next current tab
     //  * If it was on the toolbar, we could leave it there, but since we redo the menus/toolbars for the new tab, it gets kind of lost
     //    so it's easier to set it to the next current tab which also makes sense as consistency
-    if (m_tabWidget->count() >= 0) {
-        KParts::ReadWritePart *const newPart = m_tabs[m_tabWidget->currentIndex()].part;
+    if (!m_tabs.isEmpty()) {
+        KParts::ReadWritePart *const newPart = m_tabs[activeTab()].part;
         newPart->widget()->setFocus();
     }
 }
@@ -825,6 +916,13 @@ void Shell::setupActions()
     m_undoCloseTab->setEnabled(false);
     connect(m_undoCloseTab, &QAction::triggered, this, &Shell::undoCloseTab);
 
+    // OkularInk
+    m_showTwiceAction = actionCollection()->addAction(QStringLiteral("show-file-twice"));
+    m_showTwiceAction->setText(i18n("Show This File Twice"));
+    m_showTwiceAction->setIcon(QIcon::fromTheme(QStringLiteral("view-split-left-right")));
+    m_showTwiceAction->setEnabled(false);
+    connect(m_showTwiceAction, &QAction::triggered, this, [this]() { showTwice(activeTab(), 1); });
+
     m_lockSidebarAction = actionCollection()->addAction(QStringLiteral("okular_lock_sidebar"));
     m_lockSidebarAction->setCheckable(true);
     m_lockSidebarAction->setIcon(QIcon::fromTheme(QStringLiteral("lock")));
@@ -845,7 +943,7 @@ void Shell::saveProperties(KConfigGroup &group)
         urls.append(tab.part->url().url());
     }
     group.writePathEntry(SESSION_URL_KEY, urls);
-    group.writeEntry(SESSION_TAB_KEY, m_tabWidget->currentIndex());
+    group.writeEntry(SESSION_TAB_KEY, activeTab());
 }
 
 void Shell::readProperties(const KConfigGroup &group)
@@ -871,7 +969,7 @@ void Shell::fileOpen()
     // this slot is called whenever the File->Open menu is selected,
     // the Open shortcut is pressed (usually CTRL+O) or the Open toolbar
     // button is clicked
-    const int activeTab = m_tabWidget->currentIndex();
+    const int activeTab = this->activeTab();
     const QStringList formats = documentMimeTypes(); // OkularInk
 
     QUrl startDir;
@@ -976,7 +1074,7 @@ void Shell::setCaption(const QString &caption)
 {
     bool modified = false;
 
-    const int activeTab = m_tabWidget->currentIndex();
+    const int activeTab = this->activeTab();
     if (activeTab != -1) {
         KParts::ReadWritePart *const activePart = m_tabs[activeTab].part;
         QString tabCaption = activePart->url().fileName();
@@ -990,7 +1088,7 @@ void Shell::setCaption(const QString &caption)
             }
         }
 
-        m_tabWidget->setTabText(activeTab, tabCaption);
+        paneOf(activeTab)->setTabText(tabInPane(activeTab), tabCaption);
     }
 
     setCaption(caption, modified);
@@ -1105,13 +1203,25 @@ void Shell::setActiveTab(int tab)
         m_showSidebarAction->disconnect(m_sidebar);
     }
 
-    m_tabWidget->setCurrentIndex(tab);
+    // OkularInk
+    QTabWidget *const pane = paneOf(tab);
+    if (m_activePane != pane) {
+        m_activePane = pane;
+        updateTabBar();
+    }
+    pane->setCurrentIndex(tabInPane(tab));
+    if (const QWidget *focus = focusWidget(); focus && m_splitter->isAncestorOf(focus) && !pane->isAncestorOf(focus)) {
+        m_tabs[tab].part->widget()->setFocus();
+    }
 
     // NOTE : createGUI(...) breaks the visibility of the sidebar, so we need
     // to save and restore it
     bool isSidebarVisible = m_sidebar->isVisible();
-    // OkularInk: a note has no sidebar, the other tabs get it back as it was
-    const bool isNote = m_tabs[tab].isNote;
+    // OkularInk: a note has no sidebar, the other tabs get it back as it was.
+    // Beside a document it stays there with that document, so that nothing moves when the pen changes sides.
+    const int documentTab = visibleDocument();
+    const int sidebarTab = documentTab >= 0 ? documentTab : tab;
+    const bool isNote = documentTab < 0;
     const bool isWelcome = m_centralStackedWidget->currentWidget() == m_welcomeScreen;
     if (isNote && !m_noteActive) {
         m_sidebarWanted = isWelcome ? m_showSidebarAction->isChecked() : m_sidebar->isVisibleTo(this);
@@ -1127,16 +1237,23 @@ void Shell::setActiveTab(int tab)
     const auto annotationToolBar = [this]() { return findChild<QToolBar *>(QStringLiteral("annotationToolBar"), Qt::FindDirectChildrenOnly); };
     if (QToolBar *bar = annotationToolBar()) {
         m_annotationToolBarBreak = toolBarBreak(bar);
+        m_annotationToolBarArea = toolBarArea(bar);
+        if (bar->isHidden()) {
+            m_annotationToolBarHeight = 0;
+        } else if (bar->isVisible()) {
+            m_annotationToolBarHeight = bar->height();
+        }
     }
     createGUI(m_tabs[tab].part);
     Ink::showToolBarArrows(this); // OkularInk
     if (QToolBar *bar = annotationToolBar(); bar && m_annotationToolBarBreak && !toolBarBreak(bar)) {
         insertToolBarBreak(bar);
     }
+    keepToolBarRow(m_tabs[tab].isNote && documentTab >= 0);
     m_sidebar->setVisible(isSidebarVisible);
 
     // dock KPart's sidebar if new and make it current
-    Okular::ViewerInterface *iPart = qobject_cast<Okular::ViewerInterface *>(m_tabs[tab].part);
+    Okular::ViewerInterface *iPart = qobject_cast<Okular::ViewerInterface *>(m_tabs[sidebarTab].part);
     Q_ASSERT(iPart);
     QWidget *sideContainer = iPart->getSideContainer();
     if (sideContainer && m_sidebar->indexOf(sideContainer) == -1) { // OkularInk: notes have none
@@ -1149,7 +1266,7 @@ void Shell::setActiveTab(int tab)
         m_sidebar->setCurrentWidget(sideContainer);
     }
 
-    m_showSidebarAction = m_tabs[tab].part->actionCollection()->action(QStringLiteral("show_leftpanel"));
+    m_showSidebarAction = m_tabs[sidebarTab].part->actionCollection()->action(QStringLiteral("show_leftpanel"));
     Q_ASSERT(m_showSidebarAction);
     m_showSidebarAction->disconnect(m_sidebar);
     m_showSidebarAction->setChecked(leavesNote ? m_sidebarWanted : m_sidebar->isVisibleTo(this)); // OkularInk
@@ -1159,6 +1276,7 @@ void Shell::setActiveTab(int tab)
 
     m_printAction->setEnabled(m_tabs[tab].printEnabled);
     m_closeAction->setEnabled(m_tabs[tab].closeEnabled);
+    m_showTwiceAction->setEnabled(m_tabs[tab].closeEnabled && !m_tabs[tab].isNote); // OkularInk
 }
 
 void Shell::closeTab(int tab)
@@ -1181,7 +1299,7 @@ void Shell::closeTab(int tab)
 
 void Shell::openNewTab(const QUrl &url, const QString &serializedOptions)
 {
-    const int previousActiveTab = m_tabWidget->currentIndex();
+    const int previousActiveTab = activeTab();
     KParts::ReadWritePart *const activePart = m_tabs[previousActiveTab].part;
 
     hideWelcomeScreen();
@@ -1202,7 +1320,7 @@ void Shell::openNewTab(const QUrl &url, const QString &serializedOptions)
 
     // OkularInk: either kind of part
     const int newIndex = appendTab(isNoteUrl(url), url.fileName());
-    m_tabWidget->setTabToolTip(newIndex, url.fileName());
+    paneOf(newIndex)->setTabToolTip(tabInPane(newIndex), url.fileName());
 
     KParts::ReadWritePart *const part = m_tabs[newIndex].part;
     applyOptionsToPart(part, serializedOptions);
@@ -1214,7 +1332,7 @@ void Shell::openNewTab(const QUrl &url, const QString &serializedOptions)
         saveRecents();
     } else {
         setActiveTab(previousActiveTab);
-        closeTab(m_tabs.size() - 1);
+        closeTab(newIndex); // OkularInk
         m_recent->removeUrl(url);
     }
 }
@@ -1268,7 +1386,7 @@ void Shell::connectPart(const KParts::ReadWritePart *part, bool isNote)
 
 void Shell::print()
 {
-    QMetaObject::invokeMethod(m_tabs[m_tabWidget->currentIndex()].part, "slotPrint");
+    QMetaObject::invokeMethod(m_tabs[activeTab()].part, "slotPrint");
 }
 
 void Shell::setPrintEnabled(bool enabled)
@@ -1276,7 +1394,7 @@ void Shell::setPrintEnabled(bool enabled)
     int i = findTabIndex(sender());
     if (i != -1) {
         m_tabs[i].printEnabled = enabled;
-        if (i == m_tabWidget->currentIndex()) {
+        if (i == activeTab()) {
             m_printAction->setEnabled(enabled);
         }
     }
@@ -1287,8 +1405,9 @@ void Shell::setCloseEnabled(bool enabled)
     int i = findTabIndex(sender());
     if (i != -1) {
         m_tabs[i].closeEnabled = enabled;
-        if (i == m_tabWidget->currentIndex()) {
+        if (i == activeTab()) {
             m_closeAction->setEnabled(enabled);
+            m_showTwiceAction->setEnabled(enabled && !m_tabs[i].isNote); // OkularInk
         }
     }
 }
@@ -1299,7 +1418,7 @@ void Shell::activateNextTab()
         return;
     }
 
-    const int activeTab = m_tabWidget->currentIndex();
+    const int activeTab = this->activeTab();
     const int nextTab = (activeTab == m_tabs.size() - 1) ? 0 : activeTab + 1;
 
     setActiveTab(nextTab);
@@ -1311,7 +1430,7 @@ void Shell::activatePrevTab()
         return;
     }
 
-    const int activeTab = m_tabWidget->currentIndex();
+    const int activeTab = this->activeTab();
     const int prevTab = (activeTab == 0) ? m_tabs.size() - 1 : activeTab - 1;
 
     setActiveTab(prevTab);
@@ -1336,7 +1455,7 @@ void Shell::setTabIcon(const QMimeType &mimeType)
 {
     int i = findTabIndex(sender());
     if (i != -1) {
-        m_tabWidget->setTabIcon(i, QIcon::fromTheme(mimeType.iconName()));
+        paneOf(i)->setTabIcon(tabInPane(i), QIcon::fromTheme(mimeType.iconName()));
     }
 }
 
@@ -1368,6 +1487,408 @@ void Shell::moveTabData(int from, int to)
     m_tabs.move(from, to);
 }
 
+// OkularInk: views side by side. m_tabs holds the tabs of all views from left to right.
+
+QTabWidget *Shell::createPane()
+{
+    QTabWidget *pane = new QTabWidget;
+    pane->setTabsClosable(true);
+    pane->setElideMode(Qt::ElideRight);
+    pane->tabBar()->hide();
+    pane->setDocumentMode(true);
+    pane->setMovable(true);
+
+    pane->setAcceptDrops(true);
+    pane->installEventFilter(this);
+    pane->tabBar()->installEventFilter(this);
+
+    connect(pane, &QTabWidget::currentChanged, this, [this, pane](int index) {
+        if (index >= 0 && !m_changingPanes) {
+            setActiveTab(firstTab(pane) + index);
+        }
+    });
+    connect(pane, &QTabWidget::tabCloseRequested, this, [this, pane](int index) { closeTab(firstTab(pane) + index); });
+    connect(pane->tabBar(), &QTabBar::tabMoved, this, [this, pane](int from, int to) { moveTabData(firstTab(pane) + from, firstTab(pane) + to); });
+    return pane;
+}
+
+int Shell::firstTab(const QTabWidget *pane) const
+{
+    int first = 0;
+    for (const QTabWidget *other : m_panes) {
+        if (other == pane) {
+            break;
+        }
+        first += other->count();
+    }
+    return first;
+}
+
+QTabWidget *Shell::paneOf(int tab) const
+{
+    for (QTabWidget *pane : m_panes) {
+        if (tab < pane->count()) {
+            return pane;
+        }
+        tab -= pane->count();
+    }
+    return m_panes.last();
+}
+
+int Shell::tabInPane(int tab) const
+{
+    return tab - firstTab(paneOf(tab));
+}
+
+int Shell::activeTab() const
+{
+    const int index = m_activePane->currentIndex();
+    return index < 0 ? -1 : firstTab(m_activePane) + index;
+}
+
+// The document the sidebar belongs to: the active one, else the one used last of those beside the active note
+int Shell::visibleDocument()
+{
+    int found = -1;
+    const int active = activeTab();
+    if (!m_tabs[active].isNote) {
+        found = active;
+    } else {
+        for (const QTabWidget *pane : std::as_const(m_panes)) {
+            const int tab = firstTab(pane) + pane->currentIndex();
+            if (pane->count() > 0 && !m_tabs[tab].isNote && (found < 0 || m_tabs[tab].part == m_lastDocument)) {
+                found = tab;
+            }
+        }
+    }
+    if (found >= 0) {
+        m_lastDocument = m_tabs[found].part;
+    }
+    return found;
+}
+
+// An empty row instead of the annotation toolbar, which notes do not have: without it the pages would jump
+void Shell::keepToolBarRow(bool keep)
+{
+    if (m_emptyToolBar) {
+        removeToolBarBreak(m_emptyToolBar);
+        removeToolBar(m_emptyToolBar);
+        delete m_emptyToolBar;
+        m_emptyToolBar = nullptr;
+    }
+    const bool horizontal = m_annotationToolBarArea == Qt::TopToolBarArea || m_annotationToolBarArea == Qt::BottomToolBarArea;
+    if (keep && horizontal && m_annotationToolBarBreak && m_annotationToolBarHeight > 0) {
+        m_emptyToolBar = new QToolBar;
+        m_emptyToolBar->setObjectName(QStringLiteral("okularinkEmptyToolBar"));
+        m_emptyToolBar->setMovable(false);
+        m_emptyToolBar->setFixedHeight(m_annotationToolBarHeight);
+        addToolBarBreak(m_annotationToolBarArea);
+        addToolBar(m_annotationToolBarArea, m_emptyToolBar);
+        m_emptyToolBar->show();
+    }
+}
+
+QTabWidget *Shell::addPane(QTabWidget *neighbour, int side)
+{
+    const int index = m_panes.indexOf(neighbour) + (side > 0 ? 1 : 0);
+    QTabWidget *pane = createPane();
+    m_panes.insert(index, pane);
+    m_tabWidget = m_panes.first();
+    m_splitter->insertWidget(index, pane);
+    pane->show();
+    panesChanged();
+    return pane;
+}
+
+void Shell::removePane(QTabWidget *pane)
+{
+    const int index = m_panes.indexOf(pane);
+    m_panes.removeAt(index);
+    m_tabWidget = m_panes.first();
+    if (m_activePane == pane) {
+        m_activePane = m_panes[std::max(0, index - 1)];
+    }
+    pane->hide();
+    pane->setParent(nullptr);
+    pane->deleteLater(); // this may be called by one of its own signals
+    panesChanged();
+}
+
+// Every view gets the same share of the window
+void Shell::panesChanged()
+{
+    m_splitter->setSizes(QList<int>(m_panes.size(), std::max(1, m_splitter->width() / static_cast<int>(m_panes.size()))));
+    if (m_panes.size() > 1) {
+        qApp->installEventFilter(m_paneWatcher);
+    } else {
+        qApp->removeEventFilter(m_paneWatcher);
+    }
+}
+
+void Shell::moveTab(int tab, QTabWidget *target)
+{
+    QTabWidget *const source = paneOf(tab);
+    KParts::ReadWritePart *const part = m_tabs[tab].part;
+    if (source != target) {
+        const int index = tabInPane(tab);
+        const QString text = source->tabText(index);
+        const QString toolTip = source->tabToolTip(index);
+        const QIcon icon = source->tabIcon(index);
+
+        m_changingPanes = true;
+        source->removeTab(index);
+        const TabState state = m_tabs.takeAt(tab);
+        m_tabs.insert(firstTab(target) + target->count(), state);
+        const int added = target->addTab(part->widget(), icon, text);
+        target->setTabToolTip(added, toolTip);
+        target->setCurrentIndex(added);
+        m_changingPanes = false;
+
+        if (source->count() == 0) {
+            removePane(source);
+        }
+        updateTabBar();
+    }
+    setActiveTab(findTabIndex(part));
+    part->widget()->setFocus();
+}
+
+void Shell::showTwice(int tab, int side)
+{
+    const KParts::ReadWritePart *const part = m_tabs[tab].part;
+    if (m_tabs[tab].isNote || part->url().isEmpty()) {
+        return;
+    }
+    QUrl url = part->url();
+    uint page = 0;
+    QMetaObject::invokeMethod(m_tabs[tab].part, "currentPage", Q_RETURN_ARG(uint, page));
+    if (page > 0) {
+        url.setFragment(QStringLiteral("page=%1").arg(page));
+    }
+    openInNewPane(url, paneOf(tab), side);
+}
+
+// Also opens a document that is already open, but never a note
+void Shell::openInNewPane(const QUrl &url, QTabWidget *neighbour, int side)
+{
+    const bool isNote = isNoteUrl(url);
+    const int openNote = isNote ? findTabIndex(url) : -1;
+    if (openNote >= 0) {
+        if (paneOf(openNote) == neighbour && neighbour->count() == 1) {
+            setActiveTab(openNote);
+        } else {
+            moveTab(openNote, addPane(neighbour, side));
+        }
+        return;
+    }
+    const int previousTab = activeTab();
+    if (m_unique || (m_tabs.size() == 1 && isPlaceholder(previousTab))) {
+        openUrl(url);
+        return;
+    }
+
+    const KParts::ReadWritePart *const previousPart = m_tabs[previousTab].part;
+    const int tab = appendTab(isNote, url.fileName(), addPane(neighbour, side));
+    KParts::ReadWritePart *const part = m_tabs[tab].part;
+    paneOf(tab)->setTabToolTip(tabInPane(tab), url.fileName());
+    setActiveTab(tab);
+    const QUrl plainUrl = url.adjusted(QUrl::RemoveFragment);
+    if (part->openUrl(url)) {
+        m_recent->addUrl(plainUrl);
+        part->widget()->setFocus();
+    } else {
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (m_tabs[i].part == previousPart) {
+                setActiveTab(i);
+                break;
+            }
+        }
+        closeTab(findTabIndex(part));
+        m_recent->removeUrl(plainUrl);
+    }
+    saveRecents();
+}
+
+void Shell::dropUrls(const QList<QUrl> &urls, const DropZone &zone)
+{
+    if (!zone.pane || zone.side == 0) {
+        if (zone.pane && zone.pane != m_activePane) {
+            setActiveTab(firstTab(zone.pane) + zone.pane->currentIndex());
+        }
+        handleDroppedUrls(urls);
+        return;
+    }
+    // every file gets its own view, in the order they were dropped
+    QPointer<QTabWidget> neighbour = zone.pane;
+    int side = zone.side;
+    for (const QUrl &url : urls) {
+        const qsizetype before = m_tabs.size();
+        openInNewPane(url, neighbour ? neighbour.data() : m_activePane, side);
+        if (m_tabs.size() > before || findTabIndex(url) == activeTab()) {
+            neighbour = m_activePane;
+            side = 1;
+        }
+    }
+}
+
+// Without a source these are files: at the edges a new view, in the middle a tab.
+// A tab over its own view can only get a new view, so there both halves count.
+Shell::DropZone Shell::dropZoneAt(QPoint globalPos, const QTabWidget *source) const
+{
+    DropZone zone;
+    for (QTabWidget *pane : m_panes) {
+        const QPoint pos = pane->mapFromGlobal(globalPos);
+        if (!pane->rect().contains(pos)) {
+            continue;
+        }
+        const bool onTabs = pane->tabBar()->isVisible() && pos.y() <= pane->tabBar()->geometry().bottom();
+        if (pane == source) {
+            if (onTabs) {
+                return zone;
+            }
+            zone.side = pos.x() < pane->width() / 2 ? -1 : 1;
+        } else if (!onTabs) {
+            zone.side = pos.x() < pane->width() / 3 ? -1 : pos.x() > pane->width() * 2 / 3 ? 1 : 0;
+        }
+        zone.pane = pane;
+        break;
+    }
+    return zone;
+}
+
+void Shell::showDropZone(const DropZone &zone)
+{
+    if (!zone.pane) {
+        m_dropMark->hide();
+        return;
+    }
+    QRect rect = zone.pane->rect();
+    if (zone.pane->tabBar()->isVisible()) {
+        rect.setTop(zone.pane->tabBar()->geometry().bottom() + 1);
+    }
+    if (zone.side < 0) {
+        rect.setRight(rect.center().x());
+    } else if (zone.side > 0) {
+        rect.setLeft(rect.center().x());
+    }
+    m_dropMark->setGeometry(QRect(zone.pane->mapTo(m_centralStackedWidget, rect.topLeft()), rect.size()));
+    m_dropMark->raise();
+    m_dropMark->show();
+}
+
+// Not QDrag: this way a pen and a finger can drag tabs exactly like the mouse
+bool Shell::tabBarEvent(QTabWidget *pane, QEvent *event)
+{
+    QTabBar *const bar = pane->tabBar();
+    const auto stop = [this, bar]() {
+        if (m_draggingTab) {
+            m_draggingTab = false;
+            bar->releaseKeyboard();
+            QApplication::restoreOverrideCursor();
+            m_dropMark->hide();
+        }
+        m_pressedTab = nullptr;
+    };
+    const auto zoneAt = [this, pane](const QMouseEvent *mouse) {
+        const int tab = findTabIndex(m_pressedTab.data());
+        const DropZone zone = tab < 0 ? DropZone() : dropZoneAt(mouse->globalPosition().toPoint(), pane);
+        const bool lonelyNote = tab >= 0 && m_tabs[tab].isNote && pane->count() == 1;
+        return zone.pane == pane && lonelyNote ? DropZone() : zone;
+    };
+
+    switch (event->type()) {
+    case QEvent::MouseButtonPress: {
+        const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+        const int index = bar->tabAt(mouse->position().toPoint());
+        m_pressedTab = mouse->button() == Qt::LeftButton && index >= 0 ? m_tabs[firstTab(pane) + index].part : nullptr;
+        return false;
+    }
+    case QEvent::MouseMove: {
+        const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+        if (!m_pressedTab || m_endingTabMove) {
+            return false;
+        }
+        if (!(mouse->buttons() & Qt::LeftButton)) {
+            stop();
+            return false;
+        }
+        if (!m_draggingTab) {
+            const int margin = QApplication::startDragDistance();
+            const double y = mouse->position().y();
+            if (y >= -margin && y <= bar->height() + margin) {
+                return false; // the tab bar changes the order of its tabs itself
+            }
+            m_draggingTab = true;
+            // for the tab bar the tab is let go here
+            QMouseEvent release(QEvent::MouseButtonRelease, mouse->position(), mouse->globalPosition(), Qt::LeftButton, Qt::NoButton, mouse->modifiers());
+            m_endingTabMove = true;
+            QCoreApplication::sendEvent(bar, &release);
+            m_endingTabMove = false;
+            QApplication::setOverrideCursor(Qt::ClosedHandCursor);
+            bar->grabKeyboard(); // for Escape
+        }
+        showDropZone(zoneAt(mouse));
+        return true;
+    }
+    case QEvent::MouseButtonRelease: {
+        const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+        if (m_endingTabMove) {
+            return false;
+        }
+        if (m_draggingTab) {
+            const DropZone zone = zoneAt(mouse);
+            const QPointer<KParts::ReadWritePart> part = m_pressedTab;
+            stop();
+            if (zone.pane) {
+                // after this event, because the tab bar may go away
+                QTimer::singleShot(0, this, [this, part, zone]() { dropTab(part, zone); });
+            }
+            return true;
+        }
+        m_pressedTab = nullptr;
+        // Handle middle button click events on the tab bar
+        if (mouse->button() == Qt::MiddleButton) {
+            const int index = bar->tabAt(mouse->position().toPoint());
+            if (index != -1) {
+                closeTab(firstTab(pane) + index);
+                return true;
+            }
+        }
+        return false;
+    }
+    case QEvent::ShortcutOverride:
+    case QEvent::KeyPress:
+        if (m_draggingTab) {
+            event->accept();
+            if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+                stop();
+            }
+            return true;
+        }
+        return false;
+    case QEvent::Hide:
+        stop();
+        return false;
+    default:
+        return false;
+    }
+}
+
+void Shell::dropTab(KParts::ReadWritePart *part, const DropZone &zone)
+{
+    const int tab = findTabIndex(part);
+    if (tab < 0 || !zone.pane) {
+        return;
+    }
+    if (zone.side == 0) {
+        moveTab(tab, zone.pane);
+    } else if (paneOf(tab) == zone.pane && zone.pane->count() == 1) {
+        showTwice(tab, zone.side);
+    } else {
+        moveTab(tab, addPane(zone.pane, zone.side));
+    }
+}
+
 void Shell::slotFitWindowToPage(const QSize pageViewSize, const QSize pageSize)
 {
     const int xOffset = pageViewSize.width() - pageSize.width();
@@ -1379,7 +1900,7 @@ void Shell::slotFitWindowToPage(const QSize pageViewSize, const QSize pageSize)
 
 void Shell::hideWelcomeScreen()
 {
-    m_centralStackedWidget->setCurrentWidget(m_tabWidget);
+    m_centralStackedWidget->setCurrentWidget(m_splitter);
     m_sidebar->setVisible(m_showSidebarAction->isChecked());
     m_showSidebarAction->setEnabled(true);
 }

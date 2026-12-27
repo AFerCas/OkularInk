@@ -18,7 +18,11 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #endif // HAVE_DBUS
+#include <QAbstractScrollArea> // OkularInk
+#include <QMimeData> // OkularInk
+#include <QMouseEvent> // OkularInk
 #include <QPrintDialog>
+#include <QSplitter> // OkularInk
 #include <QStandardPaths>
 #include <QTabBar>
 #include <QStyleHints> // OkularInk
@@ -29,7 +33,9 @@
 #include <QTimer>
 #include <qwidget.h>
 
+#include "../core/annotations.h" // OkularInk
 #include "../core/document_p.h"
+#include "../core/page.h" // OkularInk
 #include "../part/findbar.h"
 #include "../part/part.h"
 #include "../part/presentationwidget.h"
@@ -109,6 +115,8 @@ private Q_SLOTS:
     void test2FilesError();
     void testMiddleButtonCloseUndo();
     void testNoteTabs(); // OkularInk
+    void testSideBySide(); // OkularInk
+    void testSameFileTwice(); // OkularInk
     void testSessionRestore_data();
     void testSessionRestore();
     void testOpenInvalidFiles_data();
@@ -586,6 +594,231 @@ void MainShellTest::testNoteTabs()
     shell->setActiveTab(0);
     QTRY_VERIFY(shell->m_tabWidget->tabToolTip(1) != before);
     QVERIFY(!QFile::exists(note));
+}
+
+namespace
+{
+void sendMouse(QWidget *widget, QEvent::Type type, QPoint globalPos, Qt::MouseButtons buttons)
+{
+    QMouseEvent event(type, widget->mapFromGlobal(globalPos), globalPos, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, Qt::NoModifier);
+    QCoreApplication::sendEvent(widget, &event);
+}
+
+QPoint tabCentre(const QTabWidget *pane, int index)
+{
+    return pane->tabBar()->mapToGlobal(pane->tabBar()->tabRect(index).center());
+}
+
+QPoint pointIn(const QTabWidget *pane, double x)
+{
+    return pane->mapToGlobal(QPoint(static_cast<int>(pane->width() * x), pane->height() / 2));
+}
+
+void dragTab(QTabWidget *pane, int index, QPoint to, bool letGo = true)
+{
+    QTabBar *bar = pane->tabBar();
+    const QPoint from = tabCentre(pane, index);
+    sendMouse(bar, QEvent::MouseButtonPress, from, Qt::LeftButton);
+    for (int i = 1; i <= 8; ++i) {
+        sendMouse(bar, QEvent::MouseMove, from + (to - from) * i / 8, Qt::LeftButton);
+    }
+    if (letGo) {
+        sendMouse(bar, QEvent::MouseButtonRelease, to, Qt::NoButton);
+    }
+    QCoreApplication::processEvents();
+}
+
+class ResizeCounter : public QObject
+{
+public:
+    int count = 0;
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Move) {
+            ++count;
+            const QWidget *widget = static_cast<QWidget *>(object);
+            qWarning() << "moved" << widget->metaObject()->className() << widget->geometry() << widget->mapTo(widget->window(), QPoint());
+        }
+        return false;
+    }
+};
+
+bool equalWidths(const QList<QTabWidget *> &panes)
+{
+    for (const QTabWidget *pane : panes) {
+        if (std::abs(pane->width() - panes.first()->width()) > 2) {
+            qWarning() << pane->width() << "instead of" << panes.first()->width();
+            return false;
+        }
+    }
+    return true;
+}
+}
+
+// OkularInk: a tab dragged to one side, and what changes when the pen goes from one side to the other
+void MainShellTest::testSideBySide()
+{
+    QTemporaryDir dir;
+    const QString note = dir.filePath(QStringLiteral("n.okink.json"));
+    QFile file(note);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(R"({"version":1,"strokes":[],"items":[]})");
+    file.close();
+
+    Okular::Settings::self()->setShellOpenFileInTabs(true);
+    const QString options = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+    QCOMPARE(Okular::main({QStringLiteral(KDESRCDIR "data/file1.pdf")}, options), Okular::Success);
+    Shell *shell = findShell();
+    QVERIFY(shell);
+    QVERIFY(QTest::qWaitForWindowExposed(shell));
+    shell->resize(1500, 900);
+    QWidget *sidebar = shell->findChild<QWidget *>(QStringLiteral("okular_sidebar"));
+    if (!sidebar->isVisible()) {
+        shell->m_showSidebarAction->trigger();
+    }
+    QTRY_VERIFY(sidebar->isVisible());
+    shell->openUrl(QUrl::fromLocalFile(note));
+    QCOMPARE(shell->m_tabs.size(), 2);
+    QCOMPARE(shell->m_panes.size(), 1);
+    KParts::ReadWritePart *const pdfPart = shell->m_tabs[0].part;
+    KParts::ReadWritePart *const notePart = shell->m_tabs[1].part;
+    QTest::qWait(300);
+
+    // Escape, and letting go over the tabs, change nothing
+    dragTab(shell->m_tabWidget, 1, pointIn(shell->m_tabWidget, 0.8), false);
+    QVERIFY(shell->m_dropMark->isVisible());
+    QTest::keyClick(shell->m_tabWidget->tabBar(), Qt::Key_Escape);
+    QVERIFY(!shell->m_dropMark->isVisible());
+    sendMouse(shell->m_tabWidget->tabBar(), QEvent::MouseButtonRelease, pointIn(shell->m_tabWidget, 0.8), Qt::NoButton);
+    QCoreApplication::processEvents();
+    QCOMPARE(shell->m_panes.size(), 1);
+    QVERIFY(!QApplication::overrideCursor());
+
+    // the note goes to the right
+    dragTab(shell->m_tabWidget, 1, pointIn(shell->m_tabWidget, 0.8));
+    QTRY_COMPARE(shell->m_panes.size(), 2);
+    QTest::qWait(300);
+    QVERIFY(!QApplication::overrideCursor());
+    QVERIFY(!shell->m_dropMark->isVisible());
+    QCOMPARE(shell->m_tabs[0].part, pdfPart);
+    QCOMPARE(shell->m_tabs[1].part, notePart);
+    QCOMPARE(shell->activeTab(), 1);
+    QVERIFY(pdfPart->widget()->isVisible() && notePart->widget()->isVisible());
+    QVERIFY(equalWidths(shell->m_panes));
+    QVERIFY(sidebar->isVisible()); // of the document beside the note
+
+    // touching a side makes it the active one, and nothing moves
+    ResizeCounter counter;
+    shell->m_panes[0]->installEventFilter(&counter);
+    shell->m_panes[1]->installEventFilter(&counter);
+    shell->m_splitter->installEventFilter(&counter);
+    shell->m_centralStackedWidget->installEventFilter(&counter);
+    QWidget *paper = notePart->widget();
+    QWidget *viewport = pdfPart->widget()->findChild<QAbstractScrollArea *>(QStringLiteral("okular::pageView"))->viewport();
+    for (int i = 0; i < 3; ++i) {
+        QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(20, 20));
+        QCOMPARE(shell->activeTab(), 0);
+        QTest::qWait(200);
+        QTest::mouseClick(paper, Qt::LeftButton, {}, QPoint(100, 100 + 40 * i));
+        QCOMPARE(shell->activeTab(), 1);
+        QTest::qWait(200);
+        QVERIFY(sidebar->isVisible());
+    }
+    QCOMPARE(counter.count, 0);
+    QVERIFY(notePart->isModified()); // the first touch already draws
+
+    // files from outside: at an edge every one gets a view, all of the same width
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(QStringLiteral(KDESRCDIR "data/file2.pdf"))});
+    QTabWidget *left = shell->m_panes[0];
+    const QPointF edge = left->mapFromGlobal(pointIn(left, 0.9));
+    QDragEnterEvent enter(edge.toPoint(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(left, &enter);
+    QVERIFY(enter.isAccepted());
+    QVERIFY(shell->m_dropMark->isVisible());
+    QDropEvent drop(edge, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(left, &drop);
+    QVERIFY(!shell->m_dropMark->isVisible());
+    QCOMPARE(shell->m_panes.size(), 3);
+    QCOMPARE(shell->m_tabs[1].part->url().fileName(), QStringLiteral("file2.pdf"));
+    QCOMPARE(shell->m_tabs[2].part, notePart);
+    QCOMPARE(shell->activeTab(), 1);
+    QTest::qWait(300);
+    QVERIFY(equalWidths(shell->m_panes));
+
+    // the next tab may be in another view
+    shell->activateNextTab();
+    QCOMPARE(shell->activeTab(), 2);
+    QCOMPARE(shell->m_activePane, shell->m_panes[2]);
+
+    // into the middle of another view: a tab there, and the empty view goes away
+    dragTab(shell->m_panes[1], 0, pointIn(shell->m_panes[2], 0.5));
+    QTRY_COMPARE(shell->m_panes.size(), 2);
+    QCOMPARE(shell->m_panes[1]->count(), 2);
+    QCOMPARE(shell->m_tabs[1].part, notePart);
+    QCOMPARE(shell->activeTab(), 2);
+    QTest::qWait(300);
+    QVERIFY(equalWidths(shell->m_panes));
+
+    // a new note opens where the pen was last
+    shell->setActiveTab(0);
+    shell->newNote();
+    QCOMPARE(shell->m_panes[0]->count(), 2);
+    QCOMPARE(shell->activeTab(), 1);
+    QVERIFY(shell->m_tabs[1].isNote);
+    shell->closeTab(1);
+
+    // the first view goes away
+    shell->closeTab(0);
+    QCOMPARE(shell->m_panes.size(), 1);
+    QCOMPARE(shell->m_tabWidget, shell->m_panes[0]);
+    QCOMPARE(shell->m_tabs.size(), 2);
+    QCOMPARE(shell->m_tabs[0].part, notePart);
+    shell->setActiveTab(0);
+    QTRY_VERIFY(!sidebar->isVisible()); // a note alone has none
+    QVERIFY(!shell->m_emptyToolBar);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+// OkularInk: one PDF in two views; what is saved in one appears in the other
+void MainShellTest::testSameFileTwice()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("paper.pdf"));
+    QVERIFY(QFile::copy(QStringLiteral(KDESRCDIR "data/file2.pdf"), path));
+    QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+    Okular::Settings::self()->setShellOpenFileInTabs(true);
+    const QString options = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+    QCOMPARE(Okular::main({path}, options), Okular::Success);
+    Shell *shell = findShell();
+    QVERIFY(shell);
+    QVERIFY(QTest::qWaitForWindowExposed(shell));
+    QVERIFY(shell->m_showTwiceAction->isEnabled());
+    shell->m_showTwiceAction->trigger();
+    QCOMPARE(shell->m_panes.size(), 2);
+    QCOMPARE(shell->m_tabs[0].part->url(), shell->m_tabs[1].part->url());
+    Okular::Part *first = dynamic_cast<Okular::Part *>(shell->m_tabs[0].part);
+    Okular::Part *second = dynamic_cast<Okular::Part *>(shell->m_tabs[1].part);
+    QVERIFY(first && second);
+    QTest::qWait(300);
+    QVERIFY(equalWidths(shell->m_panes));
+
+    // dragging its only tab to the edge does the same
+    dragTab(shell->m_panes[1], 0, pointIn(shell->m_panes[1], 0.8));
+    QTRY_COMPARE(shell->m_panes.size(), 3);
+    shell->closeTab(2);
+    QCOMPARE(shell->m_panes.size(), 2);
+
+    Okular::TextAnnotation *annotation = new Okular::TextAnnotation();
+    annotation->setBoundingRectangle(Okular::NormalizedRect(0.1, 0.1, 0.15, 0.15));
+    annotation->setContents(QStringLiteral("seen on both sides"));
+    partDocument(first)->addPageAnnotation(0, annotation);
+    QVERIFY(first->isModified());
+    QCOMPARE(partDocument(second)->page(0)->annotations().size(), 0);
+    QVERIFY(first->save());
+    QVERIFY(!first->isModified());
+    QTRY_COMPARE_WITH_TIMEOUT(partDocument(second)->page(0)->annotations().size(), 1, 10000);
+    QVERIFY(!second->isModified());
 }
 
 void MainShellTest::testSessionRestore_data()
