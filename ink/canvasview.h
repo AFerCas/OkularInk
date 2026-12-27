@@ -160,6 +160,9 @@ private:
     void typed(int position, int removed, int added);
     bool typeKey(QKeyEvent *event);
     void placeOverlays();
+    /** For a new text beginning at @p left (content coordinates): what fits into the window, within reason. */
+    double newTextWidth(double left) const;
+    void dragTextWidth(double pixels);
     void placeBar();
     /** -1 for none, 0 to 3 for the corners from the top left clockwise, 4 for the width of a text, 5 for turning. */
     int handleAt(QPointF at) const;
@@ -218,6 +221,8 @@ private:
     QTextEdit *m_editor = nullptr;
     int m_edited = -1; ///< item, -1 for a new text
     QRectF m_editRect;
+    QWidget *m_textGrip = nullptr; ///< at the right edge of the text being typed
+    double m_gripWidth = 0; ///< of the text when the grip was caught
     double m_editSize = 14;
     QColor m_editColor;
     bool m_editBold = false;

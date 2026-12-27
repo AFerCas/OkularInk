@@ -679,7 +679,7 @@ static bool sameText(const std::optional<CanvasItem> &a, const std::optional<Can
     if (!a || !b) {
         return a.has_value() == b.has_value();
     }
-    return a->text == b->text && a->fontSize == b->fontSize && a->color == b->color && a->bold == b->bold && a->rect.topLeft() == b->rect.topLeft();
+    return a->text == b->text && a->fontSize == b->fontSize && a->color == b->color && a->bold == b->bold && a->rect.topLeft() == b->rect.topLeft() && a->rect.width() == b->rect.width();
 }
 
 void CanvasDocument::setOpenText(const std::optional<CanvasItem> &item, int index)
@@ -1220,16 +1220,17 @@ CanvasItem CanvasDocument::makeText(const QString &text, double fontSize, const 
     return item;
 }
 
-CanvasItem CanvasDocument::changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold) const
+CanvasItem CanvasDocument::changedText(int index, const QString &text, double fontSize, const QColor &color, bool bold, double width) const
 {
     CanvasItem item = m_items.at(index);
-    if (item.text != text || !qFuzzyCompare(item.fontSize, fontSize) || item.color != color || item.bold != bold) {
+    const double newWidth = width > 0 ? width : item.rect.width();
+    if (item.text != text || !qFuzzyCompare(item.fontSize, fontSize) || item.color != color || item.bold != bold || !qFuzzyCompare(item.rect.width(), newWidth)) {
         item.text = text;
         item.fontSize = fontSize;
         item.color = color;
         item.bold = bold;
         item.edited = true;
-        resizeText(item, item.rect.width());
+        resizeText(item, newWidth);
     }
     return item;
 }
@@ -1239,11 +1240,11 @@ void CanvasDocument::addText(const QString &text, double fontSize, const QColor 
     appendItem(makeText(text, fontSize, color, rect, bold));
 }
 
-void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color, bool bold)
+void CanvasDocument::setText(int index, const QString &text, double fontSize, const QColor &color, bool bold, double width)
 {
     const CanvasItem &old = m_items.at(index);
-    if (old.text != text || !qFuzzyCompare(old.fontSize, fontSize) || old.color != color || old.bold != bold) {
-        replaceElements({}, {}, {index}, {changedText(index, text, fontSize, color, bold)});
+    if (old.text != text || !qFuzzyCompare(old.fontSize, fontSize) || old.color != color || old.bold != bold || (width > 0 && !qFuzzyCompare(old.rect.width(), width))) {
+        replaceElements({}, {}, {index}, {changedText(index, text, fontSize, color, bold, width)});
     }
 }
 

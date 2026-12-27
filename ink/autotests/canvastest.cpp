@@ -76,6 +76,8 @@ private Q_SLOTS:
     void changedDuringSave();
     void saveElsewhere();
     void autosaveOpenText();
+    void textWidthWhileTyping();
+    void textWidthSelected();
     void autosaveWithoutPause();
     void autosaveRetries();
     void drafts();
@@ -561,7 +563,8 @@ void CanvasTest::viewTyping()
     QVERIFY(view.isTyping());
     // wraps while typing as it will on the paper
     QTextEdit *editor = view.findChild<QTextEdit *>();
-    const double lineHeight = CanvasDocument::textHeight(QStringLiteral("x"), 14, 240);
+    const double width = 420; // there is room for a wide one
+    const double lineHeight = CanvasDocument::textHeight(QStringLiteral("x"), 14, width);
     QString words;
     for (int i = 0; i < 60; ++i) {
         words += QString(1 + (i * 7) % 9, QLatin1Char("aeimnrstw"[i % 9])) + QLatin1Char(' ');
@@ -570,7 +573,7 @@ void CanvasTest::viewTyping()
         for (QTextBlock block = editor->document()->begin(); block.isValid(); block = block.next()) {
             lines += block.layout()->lineCount();
         }
-        QCOMPARE(lines, int(std::lround(CanvasDocument::textHeight(words.trimmed(), 14, 240) / lineHeight)));
+        QCOMPARE(lines, int(std::lround(CanvasDocument::textHeight(words.trimmed(), 14, width) / lineHeight)));
     }
     editor->setPlainText(QStringLiteral("hello  \n"));
     drag(&view, {{600, 500}}); // ends the text, begins no other
@@ -1139,6 +1142,129 @@ void CanvasTest::autosaveOpenText()
     document->undoStack()->undo();
     QTRY_COMPARE(readNote(path).value(QLatin1String("items")).toArray().size(), 0);
     part->closeUrl();
+}
+
+void CanvasTest::textWidthWhileTyping()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("w.okink.json"));
+    QVERIFY(writeAll(path, EmptyNote));
+    std::unique_ptr<KParts::ReadWritePart> part(createCanvasPart(nullptr));
+    setTimes(part.get(), 100, 5000);
+    QVERIFY(part->openUrl(QUrl::fromLocalFile(path)));
+    CanvasView *view = qobject_cast<CanvasView *>(part->widget());
+    CanvasDocument *document = part->findChild<CanvasDocument *>();
+    view->resize(1000, 700);
+    view->show();
+    settle();
+    view->setMode(CanvasView::Mode::Text);
+    QTest::mouseClick(view, Qt::LeftButton, {}, QPoint(100, 100));
+    QTextEdit *editor = view->findChild<QTextEdit *>();
+    QWidget *grip = view->findChild<QWidget *>(QStringLiteral("textGrip"));
+    QVERIFY(editor && grip && grip->isVisible());
+    editor->setPlainText(QStringLiteral("serT = ts(read.csv2(\"C:/Users/Documents/Time Series/Practiques/investment.csv\"), start = 1985, freq = 4)"));
+    editor->moveCursor(QTextCursor::End);
+    const auto savedWidth = [&]() { return readNote(path).value(QLatin1String("items")).toArray().at(0).toObject().value(QLatin1String("w")).toDouble(); };
+    QTRY_COMPARE(savedWidth(), 420.0);
+    const int height = editor->height();
+
+    // the mouse; it wraps again at once, and typing goes on
+    const auto mouse = [grip](QEvent::Type type, QPoint global) {
+        QMouseEvent event(type, grip->mapFromGlobal(global), global, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(grip, &event);
+    };
+    const double scale = 96.0 / 72.0;
+    QPoint from = grip->mapToGlobal(QPoint(7, grip->height() / 2));
+    QTest::mousePress(grip, Qt::LeftButton, {}, grip->mapFromGlobal(from));
+    for (int i = 1; i <= 10; ++i) {
+        mouse(QEvent::MouseMove, from - QPoint(24 * i, 0));
+    }
+    QVERIFY(editor->height() > height);
+    QTest::mouseRelease(grip, Qt::LeftButton, {}, grip->mapFromGlobal(from - QPoint(240, 0)));
+    QTest::qWait(20);
+    QVERIFY(view->isTyping());
+    QVERIFY(editor->hasFocus());
+    QTRY_COMPARE(savedWidth(), 420.0 - 240 / scale); // nothing but the width changed
+    QTest::keyClicks(editor, QStringLiteral("!"));
+
+    // the pen, further than the window
+    QPointingDevice pen(QStringLiteral("pen"), 7, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen, QInputDevice::Capability::Pressure, 1, 1);
+    const auto tablet = [&](QEvent::Type type, QPointF global) {
+        const Qt::MouseButton button = type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton;
+        QTabletEvent event(type, &pen, grip->mapFromGlobal(global), global, 0.7, 0, 0, 0, 0, 0, Qt::NoModifier, button, type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
+        QCoreApplication::sendEvent(grip, &event);
+    };
+    from = grip->mapToGlobal(QPoint(10, 5));
+    tablet(QEvent::TabletPress, from);
+    tablet(QEvent::TabletMove, from + QPoint(400, 3));
+    tablet(QEvent::TabletRelease, from + QPoint(800, 3));
+    QVERIFY(view->isTyping());
+    QCOMPARE(document->strokes().size(), 0);
+    QVERIFY(view->rect().contains(grip->geometry().center().x() - 6, 100)); // can be brought back
+    QVERIFY(editor->height() < height + 5);
+
+    // a finger
+    const std::unique_ptr<QPointingDevice> device(QTest::createTouchDevice());
+    const QPoint start(8, 10);
+    QTest::touchEvent(grip, device.get()).press(0, start);
+    const QPoint finger = grip->mapToGlobal(start);
+    QTest::touchEvent(grip, device.get()).move(0, grip->mapFromGlobal(finger - QPoint(300, 0)));
+    QTest::touchEvent(grip, device.get()).release(0, grip->mapFromGlobal(finger - QPoint(400, 0)));
+    QTest::qWait(20);
+    QVERIFY(view->isTyping());
+    QVERIFY(editor->hasFocus());
+    const double width = 420 + (-240 + 800 - 400) / scale;
+
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY(!grip->isVisible());
+    QCOMPARE(document->items().size(), 1);
+    QCOMPARE(document->items().at(0).rect.width(), width);
+    QVERIFY(document->items().at(0).text.endsWith(QLatin1Char('!')));
+    QCOMPARE(document->undoStack()->count(), 1);
+
+    // only the width of a finished text, one step
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    settle();
+    QTest::mouseClick(view, Qt::LeftButton, {}, QPoint(120, 100));
+    QVERIFY(view->isTyping());
+    from = grip->mapToGlobal(QPoint(7, 5));
+    QTest::mousePress(grip, Qt::LeftButton, {}, grip->mapFromGlobal(from));
+    mouse(QEvent::MouseMove, from - QPoint(100, 0));
+    QTest::mouseRelease(grip, Qt::LeftButton, {}, grip->mapFromGlobal(from - QPoint(100, 0)));
+    QTest::qWait(20);
+    QVERIFY(view->isTyping());
+    view->finishInteraction();
+    QCOMPARE(document->undoStack()->count(), 2);
+    QCOMPARE(document->items().at(0).rect.width(), width - 100 / scale);
+    QTRY_COMPARE(savedWidth(), width - 100 / scale);
+    document->undoStack()->undo();
+    QCOMPARE(document->items().at(0).rect.width(), width);
+    part->closeUrl();
+}
+
+void CanvasTest::textWidthSelected()
+{
+    CanvasDocument document;
+    CanvasView view(&document);
+    view.resize(1000, 700);
+    view.show();
+    settle();
+    document.addText(QStringLiteral("a text of several lines that is long enough to wrap at this width, more than once"), 14, Qt::black, QRectF(60, 60, 150, 10));
+    const QRectF before = document.items().at(0).rect;
+    view.setMode(CanvasView::Mode::Lasso);
+    const auto place = [](QPointF content) { return (content * (96.0 / 72.0) + QPointF(40, 40)).toPoint(); };
+    drag(&view, {place(before.center())}); // a tap selects
+    QVERIFY(view.hasSelection());
+    // not at its middle: the whole edge can be caught
+    const QPoint edge = place(QPointF(before.right(), before.top() + before.height() * 0.3)) + QPoint(6, 0);
+    drag(&view, {edge, edge + QPoint(100, 0), edge + QPoint(200, 0)});
+    QCOMPARE(document.items().at(0).rect.width(), 150 + 200 / (96.0 / 72.0));
+    QVERIFY(document.items().at(0).rect.height() < before.height());
+    QCOMPARE(document.items().at(0).fontSize, 14.0);
+    QCOMPARE(document.items().at(0).rect.topLeft(), before.topLeft());
+    QVERIFY(view.hasSelection());
+    document.undoStack()->undo();
+    QCOMPARE(document.items().at(0).rect, before);
 }
 
 void CanvasTest::autosaveWithoutPause()

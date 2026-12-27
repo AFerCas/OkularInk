@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <numeric>
 #include <vector>
 
@@ -43,13 +44,102 @@ constexpr double HoldPixels = 3.5; // a resting pen trembles less than this
 constexpr int HoldTime = 500; // milliseconds
 constexpr double LetterSize = 45.0; // points
 constexpr int LiftAsPicture = 200; // elements
-constexpr double NewTextWidth = 240.0; // points
+constexpr double NewTextWidth = 240.0; // points, at least
+constexpr double WideTextWidth = 420.0; // points, at most, as far as the window has room
+constexpr int GripInside = 7; // pixels of the grip over the text, the rest is beside it
+constexpr int GripOutside = 17;
 constexpr double TurnPixels = 26.0; // from the frame to the handle for turning
 constexpr double TurnStep = 15.0; // degrees
 constexpr double TurnReach = 3.0; // degrees
 constexpr int BarCell = 8; // pixels, how finely free room is searched
 constexpr int BarDelay = 140; // milliseconds after moving the paper
 const QColor Accent(0x1d, 0x76, 0xd2);
+
+void paintGrip(QPainter &painter, QPointF middle)
+{
+    painter.setPen(QPen(Accent, 1.5));
+    painter.setBrush(Qt::white);
+    painter.drawRoundedRect(QRectF(middle - QPointF(4, 13), QSizeF(8, 26)), 4, 4);
+    painter.setPen(QPen(Accent, 1.2));
+    painter.drawLine(middle - QPointF(0, 6), middle + QPointF(0, 6));
+}
+
+/** The right edge of the text being typed. A widget of its own, so that the keyboard stays with the text. */
+class TextGrip : public QWidget
+{
+public:
+    explicit TextGrip(QWidget *parent)
+        : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("textGrip"));
+        setCursor(Qt::SizeHorCursor);
+        setAttribute(Qt::WA_AcceptTouchEvents);
+        setAttribute(Qt::WA_NoMousePropagation);
+        hide();
+    }
+    std::function<void()> caught;
+    std::function<void(double)> dragged; ///< pixels since it was caught
+
+protected:
+    bool event(QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::TabletPress:
+        case QEvent::TabletMove:
+        case QEvent::TabletRelease: {
+            const QTabletEvent *pen = static_cast<QTabletEvent *>(event);
+            drag(event->type() == QEvent::TabletPress, pen->buttons() != Qt::NoButton, pen->globalPosition().x());
+            event->accept();
+            return true;
+        }
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonRelease: {
+            const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+            drag(event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick, mouse->buttons() != Qt::NoButton, mouse->globalPosition().x());
+            event->accept();
+            return true;
+        }
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::TouchCancel: {
+            const QTouchEvent *touch = static_cast<QTouchEvent *>(event);
+            if (!touch->points().isEmpty()) {
+                drag(event->type() == QEvent::TouchBegin, event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate, touch->points().constFirst().globalPosition().x());
+            }
+            event->accept();
+            return true;
+        }
+        default:
+            return QWidget::event(event);
+        }
+    }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRect seen = rect() & QRect(-pos(), parentWidget()->size()); // of a long text
+        paintGrip(painter, QPointF(GripInside, seen.center().y() + 0.5));
+    }
+
+private:
+    void drag(bool begins, bool down, double x)
+    {
+        if (begins) {
+            m_start = x;
+            m_down = true;
+            caught();
+        } else if (m_down) {
+            m_down = down;
+            dragged(x - m_start);
+        }
+    }
+
+    double m_start = 0;
+    bool m_down = false;
+};
 constexpr double ActualSize = 96.0 / 72.0;
 constexpr double MinScale = 0.1 * ActualSize; // 10 %, further out writing is only dust
 constexpr double MaxScale = 20.0;
@@ -101,6 +191,10 @@ CanvasView::CanvasView(CanvasDocument *document, QWidget *parent)
     connect(&m_barTimer, &QTimer::timeout, this, &CanvasView::placeBar);
     m_glideTimer.setInterval(16);
     connect(&m_glideTimer, &QTimer::timeout, this, &CanvasView::glide);
+    TextGrip *grip = new TextGrip(this);
+    grip->caught = [this]() { m_gripWidth = m_editRect.width(); };
+    grip->dragged = [this](double pixels) { dragTextWidth(pixels); };
+    m_textGrip = grip;
     updateCursor();
 }
 
@@ -290,6 +384,7 @@ void CanvasView::documentChanged()
         m_editor->deleteLater();
         m_editor->hide();
         m_editor = nullptr;
+        m_textGrip->hide();
     }
     m_holdTimer.stop();
     m_shape.clear();
@@ -511,8 +606,9 @@ void CanvasView::paste(const QPointF *at)
         m_document->addImage(image, rect);
     } else if (mime->hasText() && !mime->text().trimmed().isEmpty()) {
         const QString text = withBullets(mime->text().trimmed().remove(QLatin1Char('\r')));
-        const double height = CanvasDocument::textHeight(text, m_fontSize, NewTextWidth, m_textBold);
-        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(NewTextWidth, height) / 2, QSizeF(NewTextWidth, height)), m_textBold);
+        const double textWidth = std::clamp(0.8 * width() / m_scale, NewTextWidth, WideTextWidth);
+        const double height = CanvasDocument::textHeight(text, m_fontSize, textWidth, m_textBold);
+        m_document->addText(text, m_fontSize, m_textColor, QRectF(centre - QPointF(textWidth, height) / 2, QSizeF(textWidth, height)), m_textBold);
     } else {
         return;
     }
@@ -596,6 +692,13 @@ int CanvasView::handleAt(QPointF at) const
         if (distance < reach) {
             nearest = handle;
             reach = distance;
+        }
+    }
+    // the width of a text is caught anywhere at its right edge
+    if (nearest < 0 && shown.contains(4)) {
+        const QRectF frame = framedSelection();
+        if (std::abs(at.x() - frame.right()) < reach && at.y() > frame.top() && at.y() < frame.bottom()) {
+            nearest = 4;
         }
     }
     return nearest;
@@ -934,7 +1037,7 @@ void CanvasView::openEditor(QPointF at)
     m_editSize = m_fontSize;
     m_editColor = m_textColor;
     m_editBold = m_textBold;
-    m_editRect = QRectF(at - QPointF(0, m_fontSize * 0.7), QSizeF(NewTextWidth, m_fontSize));
+    m_editRect = QRectF(at - QPointF(0, m_fontSize * 0.7), QSizeF(newTextWidth(at.x()), m_fontSize));
     QString text;
     const QList<CanvasItem> &items = m_document->items();
     for (int i = int(items.size()) - 1; i >= 0; --i) {
@@ -953,6 +1056,7 @@ void CanvasView::openEditor(QPointF at)
         }
     }
     m_editor = new QTextEdit(this);
+    m_textGrip->setFocusProxy(m_editor); // else a press on it gives the focus to the view, which ends the text
     m_editor->setAcceptRichText(false);
     m_editor->setFrameShape(QFrame::NoFrame);
     m_editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1086,8 +1190,8 @@ void CanvasView::updateOpenText()
         m_document->setOpenText(text.isEmpty() ? std::nullopt : std::optional(CanvasDocument::makeText(text, m_editSize, m_editColor, m_editRect, m_editBold)), -1);
     } else {
         const CanvasItem &old = m_document->items().at(m_edited);
-        const bool same = old.text == text && qFuzzyCompare(old.fontSize, m_editSize) && old.color == m_editColor && old.bold == m_editBold;
-        m_document->setOpenText(same ? std::nullopt : std::optional(m_document->changedText(m_edited, text, m_editSize, m_editColor, m_editBold)), m_edited);
+        const bool same = old.text == text && qFuzzyCompare(old.fontSize, m_editSize) && old.color == m_editColor && old.bold == m_editBold && qFuzzyCompare(old.rect.width(), m_editRect.width());
+        m_document->setOpenText(same ? std::nullopt : std::optional(m_document->changedText(m_edited, text, m_editSize, m_editColor, m_editBold, m_editRect.width())), m_edited);
     }
     Q_EMIT textEdited();
 }
@@ -1104,6 +1208,7 @@ void CanvasView::commitText()
     m_editor->hide();
     m_editor->deleteLater();
     m_editor = nullptr;
+    m_textGrip->hide();
     if (m_edited < 0) {
         if (!text.isEmpty()) {
             m_document->addText(text, m_editSize, m_editColor, m_editRect, m_editBold);
@@ -1111,7 +1216,7 @@ void CanvasView::commitText()
     } else if (text.isEmpty()) {
         m_document->removeElements({}, {m_edited});
     } else {
-        m_document->setText(m_edited, text, m_editSize, m_editColor, m_editBold);
+        m_document->setText(m_edited, text, m_editSize, m_editColor, m_editBold, m_editRect.width());
     }
     m_edited = -1;
     invalidate();
@@ -1175,6 +1280,16 @@ void CanvasView::placeOverlays()
         if (m_editor->geometry() != geometry) {
             m_editor->setGeometry(geometry);
         }
+        // never out of sight on the right, and never lower than a fingertip
+        const int edge = std::min(geometry.right(), this->width() - GripInside);
+        const int extra = std::max(0, 36 - geometry.height());
+        const QRect grip(edge - GripInside, geometry.top() - extra / 2, GripInside + GripOutside, geometry.height() + extra);
+        if (m_textGrip->geometry() != grip) {
+            m_textGrip->setGeometry(grip);
+        }
+        m_textGrip->setVisible(true);
+        m_textGrip->raise();
+        m_textGrip->update();
     }
     if (m_bar) {
         const bool viewMoved = m_barScale != m_scale || m_barPan != m_pan;
@@ -1182,6 +1297,22 @@ void CanvasView::placeOverlays()
             m_bar->hide(); // comes back when the paper rests
         }
         m_barTimer.start(viewMoved ? BarDelay : 0);
+    }
+}
+
+double CanvasView::newTextWidth(double left) const
+{
+    const double room = toContent(QPointF(width() - 2 * GripOutside, 0)).x() - left;
+    return std::clamp(room, NewTextWidth, WideTextWidth);
+}
+
+void CanvasView::dragTextWidth(double pixels)
+{
+    const double width = std::max(2 * m_editSize, m_gripWidth + pixels / m_scale);
+    if (m_editor && !qFuzzyCompare(width, m_editRect.width())) {
+        m_editRect.setWidth(width);
+        placeOverlays();
+        updateOpenText();
     }
 }
 
@@ -1502,6 +1633,11 @@ void CanvasView::paintEvent(QPaintEvent *)
         painter.setBrush(Qt::white);
         for (const int handle : shown) {
             const QPointF middle = turned.map(handlePos(handle));
+            if (handle == 4) {
+                paintGrip(painter, middle);
+                painter.setPen(QPen(Accent, 1.5));
+                continue;
+            }
             if (handle != 5) {
                 painter.drawEllipse(middle, HandlePixels / 2, HandlePixels / 2);
                 continue;
