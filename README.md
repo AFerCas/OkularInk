@@ -48,7 +48,7 @@ The build on GitHub also tries to install every file on a fresh machine and to o
 - **All systems, on GitHub**: `gh workflow run installers.yml -f systems="windows linux macos"`. A tag such as `v1.0` also puts the installers in a draft release.
 - **Windows**, on Linux with Docker: `packaging/build/Dockerfile`, `sysroot.py` and `build-windows.sh`; the exact commands are in [installers.yml](.github/workflows/installers.yml). Without the installer, copy the finished folder to the PC and run `register.ps1` in it.
 - **Linux**: `packaging/linux/build-flatpak.sh OkularInk.flatpak` (needs `flatpak-builder`).
-- **macOS**: `packaging/macos/build-macos.sh <empty folder> OkularInk.dmg` (needs Xcode's command line tools).
+- **macOS**: `packaging/macos/build-macos.sh <empty folder> OkularInk.dmg [arm64|x86_64]` (needs a Mac with an Apple chip and Xcode's command line tools).
 
 ## Development
 

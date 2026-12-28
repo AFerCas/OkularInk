@@ -136,11 +136,11 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(contains(inputs.systems, 'macos-arm64') && '[{"arch":"arm64","os":"macos-15"}]' || contains(inputs.systems, 'macos-x86_64') && '[{"arch":"x86_64","os":"macos-15-intel"}]' || '[{"arch":"arm64","os":"macos-15"},{"arch":"x86_64","os":"macos-15-intel"}]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15 # Apple chip, also for the Intel version
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
-      - run: packaging/macos/build-macos.sh "$RUNNER_TEMP/craft" $NAME-macos-${{ matrix.arch }}.dmg
+      - run: packaging/macos/build-macos.sh "$RUNNER_TEMP/craft" $NAME-macos-${{ matrix.arch }}.dmg ${{ matrix.arch }}
       - uses: actions/upload-artifact@v7
         with: { name: "macos-${{ matrix.arch }}", path: "*.dmg", retention-days: 3, compression-level: 0, if-no-files-found: error }
 
