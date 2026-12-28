@@ -97,7 +97,7 @@ jobs:
           mkdir out
           docker run --rm --user $(id -u):$(id -g) -v /etc/passwd:/etc/passwd:ro -v $PWD:/src:ro -v $PWD/out:/out okularink-build bash -c \
             "cmake -S /src -B /out/linux -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOKULAR_UI=desktop -Wno-author >/dev/null && \
-             cmake --build /out/linux -t inkbrushtest notemarkdowntest canvastest notelinktest shapestest searchtest && \
+             cmake --build /out/linux -t inkbrushtest notemarkdowntest canvastest notelinktest shapestest searchtest okularGenerator_poppler && \
              /src/packaging/build/test-linux.sh /out/linux -R '^(inkbrushtest|notemarkdowntest|canvastest|notelinktest|shapestest|searchtest)$' --no-tests=error"
 
   linux:
