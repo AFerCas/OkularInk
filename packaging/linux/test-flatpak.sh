@@ -16,8 +16,11 @@ export PDF=$(realpath "$2") SHOT=$(realpath -m "$3") ID
 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
     flatpak run "$ID" "$PDF" & sleep 30
     import -window root "$SHOT"
-    PID=$(pgrep -f /app/bin/okularink-bin -n || pgrep -x okularink -n || pgrep okularink -n) || { echo "FAILED: not running"; exit 1; }
+    # by program file, not by command line: this script has the name in its own command line
+    PID=
+    for p in /proc/[0-9]*; do case $(readlink "$p/exe") in */okularink*) PID=${p#/proc/} ;; esac; done
+    [ -n "$PID" ] || { echo "FAILED: not running"; exit 1; }
     # Poppler keeps the file open as long as it is shown
-    ls -l /proc/$PID/fd | grep -q "$(basename "$PDF")" || { echo "FAILED: the PDF is not open"; ls -l /proc/$PID/fd; exit 1; }
+    ls -l /proc/$PID/fd | grep "$(basename "$PDF")" || { echo "FAILED: the PDF is not open"; ls -l /proc/$PID/fd; exit 1; }
     echo "ok: running, the PDF is open"
     flatpak kill "$ID"'

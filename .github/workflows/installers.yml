@@ -12,7 +12,7 @@ on:
         description: "Any of: windows linux macos, or macos-arm64, macos-x86_64 for only one (macOS minutes cost 10 times as much)"
         default: "windows linux"
       from_run:
-        description: "Only test the Windows and macOS installers that this earlier run has built (its number)"
+        description: "Only test the installers that this earlier run has built (its number)"
         default: ""
   push:
     tags: ["v*"]
@@ -86,7 +86,7 @@ jobs:
         with: { name: "screenshot-windows-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
 
   tests:
-    if: github.event_name == 'push' || contains(inputs.systems, 'linux') || contains(inputs.systems, 'tests')
+    if: github.event_name == 'push' || (contains(inputs.systems, 'linux') && !inputs.from_run) || contains(inputs.systems, 'tests')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -101,7 +101,7 @@ jobs:
              /src/packaging/build/test-linux.sh /out/linux -R '^(inkbrushtest|notemarkdowntest|canvastest|notelinktest|shapestest|searchtest)$' --no-tests=error"
 
   linux:
-    if: github.event_name == 'push' || contains(inputs.systems, 'linux')
+    if: github.event_name == 'push' || (contains(inputs.systems, 'linux') && !inputs.from_run)
     strategy:
       fail-fast: false
       matrix:
@@ -130,8 +130,37 @@ jobs:
           key: flatpak-${{ matrix.arch }}-${{ hashFiles('.flatpak-manifest.json') }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v7
         with: { name: "linux-${{ matrix.arch }}", path: "*.flatpak", retention-days: 3, compression-level: 0, if-no-files-found: error }
+
+  linux-test:
+    needs: linux
+    if: ${{ !cancelled() && (needs.linux.result == 'success' || (inputs.from_run && contains(inputs.systems, 'linux'))) }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "autotests/data\npackaging" }
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -yq flatpak xvfb dbus-x11 imagemagick desktop-file-utils
+          # Ubuntu 24.04 blocks the sandbox of Flatpak on some machines
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-${{ matrix.arch }}
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Install and open a PDF
-        run: packaging/linux/test-flatpak.sh $NAME-linux-${{ matrix.arch }}.flatpak autotests/data/file1.pdf screen.png
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          packaging/linux/test-flatpak.sh *.flatpak autotests/data/file1.pdf screen.png
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "screenshot-linux-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
@@ -178,7 +207,7 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    needs: [windows, windows-test, tests, linux, macos, macos-test]
+    needs: [windows, windows-test, tests, linux, linux-test, macos, macos-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
