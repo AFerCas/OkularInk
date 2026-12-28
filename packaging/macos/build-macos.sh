@@ -17,7 +17,8 @@ arm64) TARGET=macos-arm-clang ;;
 esac
 
 [ -d craftmaster ] || git clone --depth 1 https://invent.kde.org/packaging/craftmaster.git
-craft() { python3 craftmaster/CraftMaster.py --config "$HERE/CraftConfig.ini" --target "$TARGET" "$@"; }
+# Root has to be absolute: Craft makes links to it
+craft() { python3 craftmaster/CraftMaster.py --config "$HERE/CraftConfig.ini" --variables "Root=$PWD" --target "$TARGET" "$@"; }
 
 craft --setup
 craft -c -i craft
