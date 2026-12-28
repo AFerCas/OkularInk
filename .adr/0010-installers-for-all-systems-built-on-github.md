@@ -16,7 +16,7 @@ Until now there was only a portable folder for Windows, built on the office towe
 |---|---|---|
 | Windows ARM64, x86_64 | `setup.exe` for the current user | cross build of ADR 0004, NSIS |
 | Linux x86_64, ARM64 | Flatpak bundle | KDE's own list of libraries for Okular (`.flatpak-manifest.json`) |
-| macOS ARM64, x86_64 | `.dmg` | Craft, KDE's build tool |
+| macOS ARM64, x86_64 | `.dmg` | Craft, KDE's build tool; both on an Apple chip, because KDE's ready-made tools for Intel contain ARM64 programs |
 
 On Linux the program is now called `org.okularink.OkularInk` (Flatpak and Wayland require that the file names match), and it registers for the same file types as Okular.
 
@@ -27,4 +27,5 @@ On Linux the program is now called `org.okularink.OkularInk` (Flatpak and Waylan
 ## Consequences
 - Nothing is signed with a paid certificate, so Windows and macOS show a warning at the first start.
 - macOS minutes count ten times against the free GitHub minutes of a private repository, so macOS is not built by default.
+- Windows x86_64 mixes the GCC of Arch with the C++ library of MSYS2. `check-dlls.py` stops the build if they do not fit together.
 - Libraries come from KDE, MSYS2 and Arch in their newest version, so a later build can differ or fail.

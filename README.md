@@ -23,7 +23,9 @@ Notes are `*.okink.json` files, saved in `Documents/OkularInk` by default.
 
 ## Install
 
-> **Tested so far: only Windows on ARM64**, by one person in daily use, and with the portable folder, not yet with the new installer. **The builds for Windows x86_64, Linux and macOS have not been tested by anyone.** They are new and may not work.
+> **Used by a person so far: only Windows on ARM64**, by one person in daily use, and with the portable folder, not yet with the new installer. **Nobody has used the builds for Windows x86_64, Linux and macOS, and nobody has tried a pen on them.**
+>
+> What has been checked automatically, for all six files: on a fresh machine at GitHub, the file installs and the program opens a PDF. On Windows also updating and uninstalling.
 
 Download the file for your system from [Releases](https://github.com/AFerCas/OkularInk/releases). If there is no release yet, take it from the latest successful run under [Actions](https://github.com/AFerCas/OkularInk/actions) (kept for 3 days), or build it yourself. OkularInk can be installed next to the original Okular.
 
@@ -40,8 +42,6 @@ Download the file for your system from [Releases](https://github.com/AFerCas/Oku
 - **Linux** needs [Flatpak](https://flatpak.org/setup/). The KDE libraries are downloaded from Flathub during the installation.
 - **Update**: close OkularInk and install the new file in the same way. Your notes and settings stay.
 - **Uninstall**: Windows: Settings > Apps. Linux: `flatpak uninstall org.okularink.OkularInk`. macOS: move the app to the Trash.
-
-The build on GitHub also tries to install every file on a fresh machine and to open a PDF with it. That is no replacement for a person with a pen.
 
 ## Build it yourself
 
