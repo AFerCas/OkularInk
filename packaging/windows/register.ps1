@@ -9,10 +9,12 @@
 [CmdletBinding()]
 param(
     [switch]$Uninstall,
-    [string]$Exe = (Join-Path $PSScriptRoot 'bin\okularink.exe'),
+    [string]$Exe,
     [string]$StartMenu = [Environment]::GetFolderPath('Programs')
 )
 $ErrorActionPreference = 'Stop'
+# not a default value above: Windows PowerShell started with -File does not know $PSScriptRoot there yet
+if (-not $Exe) { $Exe = Join-Path $PSScriptRoot 'bin\okularink.exe' }
 
 $appId = 'OkularInk.OkularInk' # same as in shell/main.cpp
 $progId = 'OkularInk.pdf'

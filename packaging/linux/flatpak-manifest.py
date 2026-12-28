@@ -15,6 +15,8 @@ app_id = "org.okularink.OkularInk"
 manifest["id"] = app_id
 manifest["command"] = "okularink"
 manifest["rename-icon"] = "okularink"
+# older versions of flatpak-builder (Ubuntu 24.04) mix lib and lib64, then the libraries do not find each other
+manifest.setdefault("build-options", {})["libdir"] = "/app/lib"
 for key in ("tags", "desktop-file-name-suffix"):
     manifest.pop(key, None)
 # these files belong to an installed Okular and would start it
