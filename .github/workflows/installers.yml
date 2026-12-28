@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       systems:
-        description: "Any of: windows linux macos (macOS minutes cost 10 times as much)"
+        description: "Any of: windows linux macos, or macos-arm64 for only that one (macOS minutes cost 10 times as much)"
         default: "windows linux"
   push:
     tags: ["v*"]
@@ -125,9 +125,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: arm64, os: macos-15 }
-          - { arch: x86_64, os: macos-15-intel }
+        include: ${{ fromJSON(contains(inputs.systems, 'macos-arm64') && '[{"arch":"arm64","os":"macos-15"}]' || '[{"arch":"arm64","os":"macos-15"},{"arch":"x86_64","os":"macos-15-intel"}]') }}
+
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
