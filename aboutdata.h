@@ -32,7 +32,7 @@ inline KAboutData okularAboutData()
                      QStringLiteral("https://okular.kde.org"),
                      QString());
     about.setOrganizationDomain(QByteArray("okularink.invalid"));
-    about.setDesktopFileName(QStringLiteral("okularink"));
+    about.setDesktopFileName(QStringLiteral("org.okularink.OkularInk"));
 
     about.addAuthor(i18n("Pino Toscano"), i18n("Former maintainer"), QStringLiteral("pino@kde.org"));
     about.addAuthor(i18n("Tobias Koenig"), i18n("Lots of framework work, FictionBook backend and former ODT backend"), QStringLiteral("tokoe@kde.org"));

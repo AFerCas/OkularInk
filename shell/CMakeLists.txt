@@ -58,5 +58,5 @@ endif()
 # okular shell data files
 
 # OkularInk: installed under own names, so that the files of an installed Okular stay untouched
-install( PROGRAMS org.kde.okular.desktop  DESTINATION  ${KDE_INSTALL_APPDIR} RENAME okularink.desktop )
-install( FILES org.kde.okular.appdata.xml DESTINATION  ${KDE_INSTALL_METAINFODIR} RENAME okularink.appdata.xml )
+install( PROGRAMS org.kde.okular.desktop  DESTINATION  ${KDE_INSTALL_APPDIR} RENAME org.okularink.OkularInk.desktop )
+install( FILES org.kde.okular.appdata.xml DESTINATION  ${KDE_INSTALL_METAINFODIR} RENAME org.okularink.OkularInk.metainfo.xml )

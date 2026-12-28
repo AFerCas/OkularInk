@@ -1,0 +1,158 @@
+# SPDX-FileCopyrightText: 2026 OkularInk
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Builds the installers for all systems, installs each one on a fresh machine and opens a PDF with it.
+# By hand: gh workflow run installers.yml -f systems="windows linux macos"
+# A tag such as v1.0 builds everything and puts the installers in a draft release.
+name: Installers
+on:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: "Any of: windows linux macos (macOS minutes cost 10 times as much)"
+        default: "windows linux"
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: installers-${{ github.ref }}-${{ inputs.systems }}
+  cancel-in-progress: true
+env:
+  NAME: OkularInk-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+
+jobs:
+  windows:
+    if: github.event_name == 'push' || contains(inputs.systems, 'windows')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, sysroot: clangarm64 }
+          - { arch: x86_64, sysroot: ucrt64 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t okularink-build packaging/build
+      - name: Cross build
+        run: |
+          mkdir -p out/sysroot
+          docker run --rm --user $(id -u):$(id -g) -e JOBS=$(nproc) \
+            -v $PWD:/src:ro -v $PWD/out:/out -v $PWD/out/sysroot:/${{ matrix.sysroot }} okularink-build bash -c \
+            "python3 /src/packaging/build/sysroot.py ${{ matrix.arch }} /out/msys2 && \
+             /src/packaging/build/build-windows.sh ${{ matrix.arch }} /src /out/build /out/OkularInk"
+      - name: Installer
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq nsis
+          ICON=$(find out/build -name '*.ico' | head -1)
+          test -n "$ICON"
+          makensis -V2 -DSOURCE=$PWD/out/OkularInk -DARCH=${{ matrix.arch }} -DVERSION=${NAME#OkularInk-} -DICON=$PWD/$ICON \
+            -DOUT=$PWD/$NAME-windows-${{ matrix.arch }}-setup.exe packaging/windows/installer.nsi
+          ls -l *.exe
+      - uses: actions/upload-artifact@v7
+        with: { name: "windows-${{ matrix.arch }}", path: "*-setup.exe", retention-days: 3, compression-level: 0, if-no-files-found: error }
+
+  windows-test:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: windows-11-arm }
+          - { arch: x86_64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "autotests/data\npackaging" }
+      - uses: actions/download-artifact@v8
+        with: { name: "windows-${{ matrix.arch }}" }
+      - name: Install, open a PDF, update, uninstall
+        shell: pwsh
+        run: ./packaging/windows/test-installer.ps1 -Setup (Get-Item *-setup.exe).FullName -Pdf autotests/data/file1.pdf -Screenshot screen.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "screenshot-windows-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
+
+  tests:
+    if: github.event_name == 'push' || contains(inputs.systems, 'linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t okularink-build packaging/build
+      - name: Tests of pens and canvas
+        run: |
+          mkdir out
+          docker run --rm --user $(id -u):$(id -g) -v /etc/passwd:/etc/passwd:ro -v $PWD:/src:ro -v $PWD/out:/out okularink-build bash -c \
+            "cmake -S /src -B /out/linux -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOKULAR_UI=desktop -Wno-author >/dev/null && \
+             cmake --build /out/linux -t inkbrushtest notemarkdowntest canvastest notelinktest shapestest && \
+             /src/packaging/build/test-linux.sh /out/linux -R '^(inkbrushtest|notemarkdowntest|canvastest|notelinktest|shapestest)$' --no-tests=error"
+
+  linux:
+    if: github.event_name == 'push' || contains(inputs.systems, 'linux')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -yq flatpak flatpak-builder xvfb dbus-x11 imagemagick desktop-file-utils appstream
+          # Ubuntu 24.04 blocks the sandbox of Flatpak on some machines
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: actions/cache@v6
+        with:
+          path: .flatpak-builder
+          key: flatpak-${{ matrix.arch }}-${{ hashFiles('.flatpak-manifest.json') }}-${{ github.run_id }}
+          restore-keys: flatpak-${{ matrix.arch }}-${{ hashFiles('.flatpak-manifest.json') }}-
+      - run: packaging/linux/build-flatpak.sh $NAME-linux-${{ matrix.arch }}.flatpak
+      - name: Install and open a PDF
+        run: packaging/linux/test-flatpak.sh $NAME-linux-${{ matrix.arch }}.flatpak autotests/data/file1.pdf screen.png
+      - uses: actions/upload-artifact@v7
+        with: { name: "linux-${{ matrix.arch }}", path: "*.flatpak", retention-days: 3, compression-level: 0, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "screenshot-linux-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
+
+  macos:
+    if: github.event_name == 'push' || contains(inputs.systems, 'macos')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/macos/build-macos.sh "$RUNNER_TEMP/craft" $NAME-macos-${{ matrix.arch }}.dmg
+      - name: Install and open a PDF
+        run: packaging/macos/test-dmg.sh $NAME-macos-${{ matrix.arch }}.dmg autotests/data/file1.pdf screen.png
+      - uses: actions/upload-artifact@v7
+        with: { name: "macos-${{ matrix.arch }}", path: "*.dmg", retention-days: 3, compression-level: 0, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "screenshot-macos-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
+
+  release:
+    if: github.event_name == 'push'
+    needs: [windows, windows-test, tests, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: "{windows,linux,macos}-*", merge-multiple: true, path: files }
+      - run: |
+          cd files && sha256sum OkularInk-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "OkularInk $GITHUB_REF_NAME" \
+            --notes "How to install: see the README." OkularInk-* SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}

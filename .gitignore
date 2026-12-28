@@ -17,3 +17,8 @@ CMakeLists.txt.user*
 .flatpak-builder
 build-dir
 .DS_Store
+
+# OkularInk: written by packaging/linux/build-flatpak.sh
+/org.okularink.OkularInk.json
+/flatpak-build
+/flatpak-repo
