@@ -6,6 +6,7 @@
 param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Pdf,
+    [Parameter(Mandatory)][string]$Title, # of the PDF, the window shows it
     [Parameter(Mandatory)][string]$Screenshot
 )
 $ErrorActionPreference = 'Stop'
@@ -41,14 +42,25 @@ Assert ((Get-ItemProperty 'HKCU:\Software\Classes\.pdf\OpenWithProgids').PSObjec
 $app = Start-Process $exe "`"$Pdf`"" -PassThru
 Start-Sleep 25
 $app.Refresh()
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$image = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
-[System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
-$image.Save((Join-Path (Get-Location) $Screenshot))
+# only the window of the program: on a fresh machine a welcome page of Windows can cover the screen
+Add-Type -AssemblyName System.Drawing
+Add-Type -Namespace Test -Name Window -MemberDefinition @'
+public struct Rect { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+'@
+$rect = [Test.Window+Rect]::new()
+if (-not $app.HasExited -and [Test.Window]::GetWindowRect($app.MainWindowHandle, [ref]$rect)) {
+    $image = [System.Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
+    $graphics = [System.Drawing.Graphics]::FromImage($image)
+    $dc = $graphics.GetHdc()
+    [void][Test.Window]::PrintWindow($app.MainWindowHandle, $dc, 2) # 2: also what the graphics card draws
+    $graphics.ReleaseHdc($dc)
+    $image.Save((Join-Path (Get-Location) $Screenshot))
+}
 Assert (-not $app.HasExited) 'still running after 25 s'
 "window: $($app.MainWindowTitle)"
-Assert ($app.MainWindowTitle -like '*file1*') 'the window shows the PDF'
+Assert ($app.MainWindowTitle -like "*$Title*") 'the window shows the PDF'
 Assert ($app.Modules.ModuleName -contains 'okularGenerator_poppler.dll') 'PDF plugin loaded'
 
 Assert ((Install-Setup) -ne 0) 'refuses to install while the program is open'

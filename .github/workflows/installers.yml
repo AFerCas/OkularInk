@@ -80,25 +80,25 @@ jobs:
           github-token: ${{ github.token }}
       - name: Install, open a PDF, update, uninstall
         shell: pwsh
-        run: ./packaging/windows/test-installer.ps1 -Setup (Get-Item *-setup.exe).FullName -Pdf autotests/data/file1.pdf -Screenshot screen.png
+        run: ./packaging/windows/test-installer.ps1 -Setup (Get-Item *-setup.exe).FullName -Pdf autotests/data/file1.pdf -Title "Silly File" -Screenshot screen.png
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "screenshot-windows-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
 
   tests:
-    if: github.event_name == 'push' || contains(inputs.systems, 'linux')
+    if: github.event_name == 'push' || contains(inputs.systems, 'linux') || contains(inputs.systems, 'tests')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t okularink-build packaging/build
-      - name: Tests of pens and canvas
+      - name: Tests of pens, canvas and text search
         run: |
           mkdir out
           docker run --rm --user $(id -u):$(id -g) -v /etc/passwd:/etc/passwd:ro -v $PWD:/src:ro -v $PWD/out:/out okularink-build bash -c \
             "cmake -S /src -B /out/linux -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOKULAR_UI=desktop -Wno-author >/dev/null && \
-             cmake --build /out/linux -t inkbrushtest notemarkdowntest canvastest notelinktest shapestest && \
-             /src/packaging/build/test-linux.sh /out/linux -R '^(inkbrushtest|notemarkdowntest|canvastest|notelinktest|shapestest)$' --no-tests=error"
+             cmake --build /out/linux -t inkbrushtest notemarkdowntest canvastest notelinktest shapestest searchtest && \
+             /src/packaging/build/test-linux.sh /out/linux -R '^(inkbrushtest|notemarkdowntest|canvastest|notelinktest|shapestest|searchtest)$' --no-tests=error"
 
   linux:
     if: github.event_name == 'push' || contains(inputs.systems, 'linux')

@@ -153,6 +153,8 @@ if [ ${#MISSING[@]} -gt 0 ]; then
     die "${#MISSING[@]} DLL(s) missing, the output folder is incomplete"
 fi
 
+python3 "$SRC/packaging/windows/check-dlls.py" "$BIN" || die "the program would not start"
+
 # ---- shared data, first from the sysroot, then ours on top ----
 for root in "$SYSROOT/share" "$SYSROOT/bin/data" "$INSTALL/share" "$INSTALL/bin/data"; do
     [ -d "$root" ] || continue

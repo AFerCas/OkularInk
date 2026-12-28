@@ -16,6 +16,7 @@
 #include "page_p.h"
 #include <unordered_set>
 
+#include <QThreadStorage>
 #include <QVarLengthArray>
 #include <QtAlgorithms>
 #include <cstring>
@@ -30,7 +31,7 @@ using namespace Qt::Literals::StringLiterals;
 // refcount a bit
 // The main reason for '2' is that most calls here happens
 // in auxiliary threads that are following a document
-// and keeping the pool thread_local gives quite a bit
+// and keeping the pool per thread gives quite a bit
 // of advantage here.
 // Some calls though comes from the main thread, so we
 // shouldn't keep all the long strings allocated in the main
@@ -42,7 +43,9 @@ static QString fromPool(const QString &str)
         return str;
     }
 
-    thread_local std::unordered_set<QString> pool;
+    // OkularInk: not thread_local, the C++ library of MSYS2 for x86-64 lacks a function that GCC of Arch then needs
+    static QThreadStorage<std::unordered_set<QString>> pools;
+    std::unordered_set<QString> &pool = pools.localData();
     auto [iterator, success] = pool.insert(str);
     return *iterator;
 }
