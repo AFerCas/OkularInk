@@ -1,85 +1,59 @@
-# Okular – Universal Document Viewer
+# OkularInk
 
-Okular can view and annotate documents of various formats, including PDF, Postscript, Comic Book, and various image formats.
-It supports native PDF annotations.
+A fork of [Okular](https://okular.kde.org) 26.12.0, KDE's document viewer, for writing by hand on PDFs and in notes, in one window. The original README is in [README.okular.md](README.okular.md).
 
-### Downloads
+## What is new
 
-For download and installation instructions, see https://okular.kde.org/download.php
+- **Pens inspired by FineNotes** (no FineNotes code is used): ballpoint, fountain pen, pencil, marker and highlighter, all pressure-sensitive, plus an eraser that rubs out only the ink under its tip and a lasso. Strokes are saved as standard PDF ink annotations, so other PDF viewers can show them.
+- **Built-in canvas** for handwritten notes, opened as a tab next to your PDFs: plain, lined, grid or dotted paper in several colours, shapes drawn by hand and held become clean, images, text and autosave.
+- **Markdown in canvas text**, including code blocks.
+- **Notes linked to PDFs**: a small symbol in the PDF opens the handwritten note.
+- **Side by side**: drag a tab or a file to the left or right edge, or show one PDF twice.
 
-### User manual
+| Shortcut | Action |
+|---|---|
+| `F2`, or double click on the tab | Rename a note |
+| `Ctrl+Shift+M` | Markdown on or off for a text |
+| `Ctrl+Shift+K` | Code block |
+| `Ctrl+B` / `Ctrl+D` | Bold / duplicate |
+| `Ctrl+9` | Fit the note to the window |
 
-https://docs.kde.org/?application=okular&branch=stable5
+Notes are `*.okink.json` files, saved in `Documents/OkularInk` by default.
 
-### Bugs
+## Install on Windows
 
-https://bugs.kde.org/buglist.cgi?product=okular
+There is no ready-made download yet: build the portable folder once, then register it. Windows on ARM64 is the main target.
 
-Please report bugs on Bugzilla (https://bugs.kde.org/enter_bug.cgi?product=okular), and not on our GitLab instance (https://invent.kde.org).
-
-### Mailing list
-
-https://mail.kde.org/mailman/listinfo/okular-devel
-
-### Source code
-
-https://invent.kde.org/graphics/okular.git
-
-The Okular repository contains the source code for:
- * the `okular` desktop application (the “shell”),
- * the `okularpart` KParts plugin,
- * the `okularkirigami` mobile application,
- * several `okularGenerator_xyz` plugins, which provide backends for different document types.
-
-### Apidox
-
-https://api.kde.org/okular/html/index.html
-
-## Contributing
-
-Okular uses the merge request workflow.
-Merge requests are required to run pre-commit CI jobs; please don’t push to the master branch directly.
-See https://community.kde.org/Infrastructure/GitLab for an introduction.
-
-### Build instructions
-
-Okular can be built like many other applications developed by KDE.
-See https://community.kde.org/Get_Involved/development for an introduction.
-
-If your build environment is set up correctly, you can also build Okular using CMake:
+**1. Build** on a Linux machine with Docker, in an empty working folder. This downloads the Qt and KDE libraries from MSYS2.
 
 ```bash
-git clone https://invent.kde.org/graphics/okular.git
-cd okular
-mkdir build
-cd build
-cmake -DCMAKE_INSTALL_PREFIX=/path/to/your/install/dir ..
-make
-make install
+git clone git@github.com:AFerCas/OkularInk.git src
+mkdir -p out/clangarm64
+docker build -t okularink-build src/packaging/build
+docker run --rm --user $(id -u):$(id -g) -e JOBS=8 \
+  -v $PWD/src:/src:ro -v $PWD/out:/out -v $PWD/out/clangarm64:/clangarm64 \
+  okularink-build bash -c "python3 /src/packaging/build/sysroot.py arm64 /out/msys2 && \
+    /src/packaging/build/build-windows.sh arm64 /src /out/build /out/OkularInk"
 ```
 
-Okular also builds tests in the build tree. To run them, you have to run `make install` first.
+For an Intel or AMD PC, replace `arm64` with `x86_64` and `clangarm64` with `ucrt64`. That version is less tested.
 
-If you install Okular in a different path than your system install directory it is possible that you need to run
+**2. Install**: copy `out/OkularInk` to the PC, for example to `C:\Users\<you>\OkularInk-arm64`, and run this in that folder:
 
-```bash
-source prefix.sh
+```powershell
+powershell -ExecutionPolicy Bypass -File register.ps1
 ```
 
-so that the correct Okular instance and libraries are picked up.
-Afterwards one can run `okular` inside the shell instance.
-The source command is also required to run the tests manually.
+This adds OkularInk to the Start menu and to "Open with" for PDFs. It needs no admin rights and does not change your default PDF app. You can also start `bin\okularink.exe` directly.
 
-As stated above, Okular has various build targets.
-Two of them are executables.
-You can choose which executable to build by passing a flag to CMake:
+**Update**: close OkularInk, replace the folder with the new build and run `register.ps1` again if the path changed.
+**Uninstall**: run `register.ps1 -Uninstall`, then delete the folder.
 
-```bash
-cmake -DCMAKE_INSTALL_PREFIX=/path/to/your/install/dir -DOKULAR_UI=desktop ..
-```
-Available options are `desktop`, `mobile`, and `both`.
+## Development
 
-### clang-format
+- [OKULARINK.md](OKULARINK.md): design and file format. [.adr/](.adr): why things are built this way.
+- Linux build and tests, inside the same container: `packaging/build/build-linux.sh` and `packaging/build/test-linux.sh`.
 
-The Okular project uses clang-format to enforce source code formatting.
-See [README.clang_format](https://invent.kde.org/graphics/okular/-/blob/master/README.clang-format) for more information.
+## License
+
+GPL, like Okular; see [LICENSES/](LICENSES). OkularInk is not an official KDE project.
