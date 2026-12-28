@@ -19,7 +19,20 @@ $Pdf = (Resolve-Path $Pdf).Path
 function Assert([bool]$Ok, [string]$What) { if ($Ok) { "ok: $What" } else { throw "FAILED: $What" } }
 function Install-Setup { (Start-Process $Setup '/S' -Wait -PassThru).ExitCode }
 
-Assert ((Install-Setup) -eq 0) 'installs'
+$code = Install-Setup
+if ($code -ne 0) {
+    "exit code of the installer: $code (meaning: installer.nsi, SetErrorLevel)"
+    "files: $(@(Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue).Count)"
+    Get-ChildItem $folder -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String
+    if (Test-Path "$folder\register.ps1") {
+        foreach ($bits in 'SysWOW64', 'System32') {
+            "register.ps1 in $bits"
+            & "$env:windir\$bits\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$folder\register.ps1" 2>&1 | Out-String
+            "exit code: $LASTEXITCODE"
+        }
+    }
+}
+Assert ($code -eq 0) 'installs'
 Assert (Test-Path $exe) 'program is there'
 Assert (Test-Path $link) 'Start menu entry'
 Assert (Test-Path $key) 'entry in the list of installed apps'
