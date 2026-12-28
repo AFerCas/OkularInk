@@ -9,24 +9,24 @@ on:
   workflow_dispatch:
     inputs:
       systems:
-        description: "Any of: windows linux macos, or macos-arm64 for only that one (macOS minutes cost 10 times as much)"
+        description: "Any of: windows linux macos, or macos-arm64, macos-x86_64 for only one (macOS minutes cost 10 times as much)"
         default: "windows linux"
-      windows_from_run:
-        description: "Only test the Windows installers that this earlier run has built (its number)"
+      from_run:
+        description: "Only test the Windows and macOS installers that this earlier run has built (its number)"
         default: ""
   push:
     tags: ["v*"]
 permissions:
   contents: read
 concurrency:
-  group: installers-${{ github.ref }}-${{ inputs.systems }}-${{ inputs.windows_from_run }}
+  group: installers-${{ github.ref }}-${{ inputs.systems }}-${{ inputs.from_run }}
   cancel-in-progress: true
 env:
   NAME: OkularInk-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
 
 jobs:
   windows:
-    if: github.event_name == 'push' || (contains(inputs.systems, 'windows') && !inputs.windows_from_run)
+    if: github.event_name == 'push' || (contains(inputs.systems, 'windows') && !inputs.from_run)
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +58,7 @@ jobs:
 
   windows-test:
     needs: windows
-    if: ${{ !cancelled() && (needs.windows.result == 'success' || inputs.windows_from_run) }}
+    if: ${{ !cancelled() && (needs.windows.result == 'success' || (inputs.from_run && contains(inputs.systems, 'windows'))) }}
     permissions:
       contents: read
       actions: read
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: windows-${{ matrix.arch }}
-          run-id: ${{ inputs.windows_from_run || github.run_id }}
+          run-id: ${{ inputs.from_run || github.run_id }}
           github-token: ${{ github.token }}
       - name: Install, open a PDF, update, uninstall
         shell: pwsh
@@ -131,28 +131,48 @@ jobs:
         with: { name: "screenshot-linux-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
 
   macos:
-    if: github.event_name == 'push' || contains(inputs.systems, 'macos')
+    if: github.event_name == 'push' || (contains(inputs.systems, 'macos') && !inputs.from_run)
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(contains(inputs.systems, 'macos-arm64') && '[{"arch":"arm64","os":"macos-15"}]' || '[{"arch":"arm64","os":"macos-15"},{"arch":"x86_64","os":"macos-15-intel"}]') }}
-
+        include: ${{ fromJSON(contains(inputs.systems, 'macos-arm64') && '[{"arch":"arm64","os":"macos-15"}]' || contains(inputs.systems, 'macos-x86_64') && '[{"arch":"x86_64","os":"macos-15-intel"}]' || '[{"arch":"arm64","os":"macos-15"},{"arch":"x86_64","os":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - run: packaging/macos/build-macos.sh "$RUNNER_TEMP/craft" $NAME-macos-${{ matrix.arch }}.dmg
-      - name: Install and open a PDF
-        run: packaging/macos/test-dmg.sh $NAME-macos-${{ matrix.arch }}.dmg autotests/data/file1.pdf screen.png
       - uses: actions/upload-artifact@v7
         with: { name: "macos-${{ matrix.arch }}", path: "*.dmg", retention-days: 3, compression-level: 0, if-no-files-found: error }
+
+  macos-test:
+    needs: macos
+    if: ${{ !cancelled() && (needs.macos.result == 'success' || (inputs.from_run && contains(inputs.systems, 'macos'))) }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(contains(inputs.systems, 'macos-arm64') && '[{"arch":"arm64","os":"macos-15"}]' || contains(inputs.systems, 'macos-x86_64') && '[{"arch":"x86_64","os":"macos-15-intel"}]' || '[{"arch":"arm64","os":"macos-15"},{"arch":"x86_64","os":"macos-15-intel"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "autotests/data\npackaging" }
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-${{ matrix.arch }}
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Install and open a PDF
+        run: packaging/macos/test-dmg.sh *.dmg autotests/data/file1.pdf screen.png
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "screenshot-macos-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
 
   release:
     if: github.event_name == 'push'
-    needs: [windows, windows-test, tests, linux, macos]
+    needs: [windows, windows-test, tests, linux, macos, macos-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
