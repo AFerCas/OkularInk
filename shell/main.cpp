@@ -27,7 +27,10 @@
 #include <QStringList>
 #include <QTextStream>
 #include <QTimer>
+#include <QUrl> // OkularInk
 #include <QtGlobal>
+
+#include <utility> // OkularInk
 
 #define HAVE_STYLE_MANAGER __has_include(<KStyleManager>)
 #if HAVE_STYLE_MANAGER
@@ -49,26 +52,51 @@
 class FileOpenEventHandler : public QObject
 {
     Q_OBJECT
+public:
+    // OkularInk: the file the program was started with arrives before the window is ready, it waits here until then
+    void openWaiting()
+    {
+        m_ready = true;
+        const QList<QUrl> urls = std::exchange(m_waiting, {});
+        for (const QUrl &url : urls) {
+            open(url);
+        }
+    }
+
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override
     {
         if (event->type() == QEvent::FileOpen) {
             auto *foe = static_cast<QFileOpenEvent *>(event);
-            // Find existing Shell window
-            const auto widgets = QApplication::topLevelWidgets();
-            for (QWidget *widget : widgets) {
-                if (Shell *shell = qobject_cast<Shell *>(widget)) {
-                    QString serializedOptions = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
-                    shell->openDocument(foe->url(), serializedOptions);
-                    shell->raise();
-                    shell->activateWindow();
-                    return true;
-                }
+            // OkularInk
+            if (!m_ready) {
+                m_waiting.append(foe->url());
+                return true;
             }
-            return false;
+            return open(foe->url());
         }
         return QObject::eventFilter(obj, event);
     }
+
+private:
+    bool open(const QUrl &url)
+    {
+        // Find existing Shell window
+        const auto widgets = QApplication::topLevelWidgets();
+        for (QWidget *widget : widgets) {
+            if (Shell *shell = qobject_cast<Shell *>(widget)) {
+                QString serializedOptions = ShellUtils::serializeOptions(false, false, false, false, false, QString(), QString(), QString());
+                shell->openDocument(url, serializedOptions);
+                shell->raise();
+                shell->activateWindow();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool m_ready = false; // OkularInk
+    QList<QUrl> m_waiting; // OkularInk
 };
 
 int main(int argc, char **argv)
@@ -179,6 +207,9 @@ int main(int argc, char **argv)
             }
         }
     });
+
+    // OkularInk: once the event loop runs, the window is complete
+    QTimer::singleShot(0, &eventHandler, &FileOpenEventHandler::openWaiting);
 
     return app.exec();
 }

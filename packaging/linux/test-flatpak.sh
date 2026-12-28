@@ -17,6 +17,7 @@ dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
     flatpak run "$ID" "$PDF" & sleep 30
     import -window root "$SHOT"
     PID=$(pgrep -f /app/bin/okularink-bin -n || pgrep -x okularink -n || pgrep okularink -n) || { echo "FAILED: not running"; exit 1; }
-    grep -q okularGenerator_poppler /proc/$PID/maps || { echo "FAILED: PDF plugin not loaded"; exit 1; }
-    echo "ok: running, PDF plugin loaded"
+    # Poppler keeps the file open as long as it is shown
+    ls -l /proc/$PID/fd | grep -q "$(basename "$PDF")" || { echo "FAILED: the PDF is not open"; ls -l /proc/$PID/fd; exit 1; }
+    echo "ok: running, the PDF is open"
     flatpak kill "$ID"'

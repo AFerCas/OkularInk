@@ -14,6 +14,7 @@ open -a "$TMP/okularink.app" "$PDF"
 sleep 30
 screencapture -x "$3" || true
 PID=$(pgrep -x okularink) || { echo "FAILED: not running"; ls -t ~/Library/Logs/DiagnosticReports | head; exit 1; }
-lsof -p "$PID" | grep -q okularGenerator_poppler || { echo "FAILED: PDF plugin not loaded"; exit 1; }
-echo "ok: running, PDF plugin loaded"
+# Poppler keeps the file open as long as it is shown
+lsof -p "$PID" | grep -q "$(basename "$PDF")" || { echo "FAILED: the PDF is not open"; exit 1; }
+echo "ok: running, the PDF is open"
 kill "$PID"
