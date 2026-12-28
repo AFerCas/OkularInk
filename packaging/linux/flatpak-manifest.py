@@ -15,6 +15,7 @@ app_id = "org.okularink.OkularInk"
 manifest["id"] = app_id
 manifest["command"] = "okularink"
 manifest["rename-icon"] = "okularink"
+manifest["branch"] = "stable" # build-flatpak.sh packs this one
 # older versions of flatpak-builder (Ubuntu 24.04) mix lib and lib64, then the libraries do not find each other
 manifest.setdefault("build-options", {})["libdir"] = "/app/lib"
 for key in ("tags", "desktop-file-name-suffix"):

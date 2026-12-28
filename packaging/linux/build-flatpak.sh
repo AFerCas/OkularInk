@@ -12,6 +12,6 @@ FLATHUB=https://dl.flathub.org/repo/flathub.flatpakrepo
 
 python3 packaging/linux/flatpak-manifest.py
 flatpak remote-add --user --if-not-exists flathub "$FLATHUB"
-flatpak-builder --user --install-deps-from=flathub --force-clean --default-branch=stable --repo=flatpak-repo flatpak-build "$ID.json"
+flatpak-builder --user --install-deps-from=flathub --force-clean --repo=flatpak-repo flatpak-build "$ID.json"
 flatpak build-bundle --runtime-repo="$FLATHUB" flatpak-repo "$OUT" "$ID" stable
 echo "build-flatpak.sh: done, $OUT"

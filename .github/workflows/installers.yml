@@ -116,16 +116,22 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -yq flatpak flatpak-builder xvfb dbus-x11 imagemagick desktop-file-utils appstream
           # Ubuntu 24.04 blocks the sandbox of Flatpak on some machines
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: .flatpak-builder
           key: flatpak-${{ matrix.arch }}-${{ hashFiles('.flatpak-manifest.json') }}-${{ github.run_id }}
           restore-keys: flatpak-${{ matrix.arch }}-${{ hashFiles('.flatpak-manifest.json') }}-
       - run: packaging/linux/build-flatpak.sh $NAME-linux-${{ matrix.arch }}.flatpak
-      - name: Install and open a PDF
-        run: packaging/linux/test-flatpak.sh $NAME-linux-${{ matrix.arch }}.flatpak autotests/data/file1.pdf screen.png
+      # also after a failure: the libraries take half an hour
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: .flatpak-builder
+          key: flatpak-${{ matrix.arch }}-${{ hashFiles('.flatpak-manifest.json') }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v7
         with: { name: "linux-${{ matrix.arch }}", path: "*.flatpak", retention-days: 3, compression-level: 0, if-no-files-found: error }
+      - name: Install and open a PDF
+        run: packaging/linux/test-flatpak.sh $NAME-linux-${{ matrix.arch }}.flatpak autotests/data/file1.pdf screen.png
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "screenshot-linux-${{ matrix.arch }}", path: screen.png, retention-days: 3 }
